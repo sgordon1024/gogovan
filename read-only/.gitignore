@@ -6,3 +6,4 @@ telemetry.json
 *.log
 .DS_Store
 !dashboard/logo.png
+controls.json

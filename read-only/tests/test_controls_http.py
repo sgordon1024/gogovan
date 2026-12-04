@@ -1,0 +1,92 @@
+"""Exercise the authenticated controls through the two HTTP servers, without hardware."""
+
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+from test_readonly import ROOT, load_module, server
+
+
+class ControlAccessTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pi = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.pi.proxy_key = "a" * 64
+        cls.direct = "http://127.0.0.1:" + str(cls.pi.server_port)
+        proxy = load_module("controls_proxy", ROOT / "mini" / "private-dashboard-proxy.py")
+        cls.mac = ThreadingHTTPServer(("127.0.0.1", 0), proxy.Handler)
+        cls.mac.upstream = cls.direct
+        cls.origin = "https://van.example.invalid"
+        cls.owner = "owner@example.invalid"
+        cls.mac.controls = {"key": cls.pi.proxy_key, "origin": cls.origin, "owner": cls.owner}
+        cls.url = "http://127.0.0.1:" + str(cls.mac.server_port)
+        cls.client = build_opener(ProxyHandler({}))
+        for httpd in (cls.pi, cls.mac):
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for httpd in (cls.mac, cls.pi):
+            httpd.shutdown()
+            httpd.server_close()
+
+    def fetch(self, url, body=None, **headers):
+        req = Request(url, data=body, headers=headers)
+        try:
+            response = self.client.open(req, timeout=3)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.status, response.read()
+
+    def test_only_named_owner_enables_forms(self):
+        marker = b"Apply kitchen brightness"
+        with patch("lights_screen.lights_state", return_value=({"kitchen": 32}, "")):
+            for url, headers, enabled in (
+                (self.url, {"Tailscale-User-Login": self.owner}, True),
+                (self.url, {"Tailscale-User-Login": "guest@example.invalid"}, False),
+                (self.url, {"X-GoGoVan-Proxy-Key": self.pi.proxy_key}, False),
+                (self.direct, {"Tailscale-User-Login": self.owner}, False),
+            ):
+                with self.subTest(url=url, enabled=enabled):
+                    status, page = self.fetch(url + "/controls?check=1", **headers)
+                    self.assertEqual(status, 200)
+                    self.assertIn(marker, page)
+                    self.assertEqual(b'value="32" disabled' not in page, enabled)
+                    self.assertNotIn(self.pi.proxy_key.encode(), page)
+
+    def test_owner_and_browser_origin_required_before_action(self):
+        owner_headers = {"Tailscale-User-Login": self.owner, "Origin": self.origin}
+        cases = (
+            (self.url, "light", {}, b"zone=bed&level=30", 403),
+            (self.url, "light", {"Tailscale-User-Login": self.owner}, b"zone=bed&level=30", 403),
+            (self.url, "light", {**owner_headers, "Origin": "https://other.example.invalid"}, b"zone=bed&level=30", 403),
+            (self.direct, "light", owner_headers, b"zone=bed&level=30", 403),
+            (self.url, "light", owner_headers, b"zone=bed&zone=bed", 400),
+            (self.url, "light", owner_headers, b"zone=bed&level=3&other=a", 400),
+            (self.url, "network", owner_headers, b"source=anything", 400),
+            (self.url, "awning", owner_headers, b"direction=extend", 405),
+        )
+        with patch.object(server, "set_light") as light, patch.object(server, "switch_source") as network:
+            for url, action, headers, data, expected in cases:
+                with self.subTest(action=action, status=expected):
+                    status, _ = self.fetch(url + "/controls/" + action, data, **headers)
+                    self.assertEqual(status, expected)
+            light.assert_not_called()
+            network.assert_not_called()
+
+    def test_owner_forms_dispatch_and_show_backend_outcome(self):
+        headers = {"Tailscale-User-Login": self.owner, "Origin": self.origin}
+        with patch.object(server, "set_light", return_value=(200, {"message": "Kitchen confirmed at 32%."})) as light:
+            status, body = self.fetch(self.url + "/controls/light", b"zone=kitchen&level=32", **headers)
+            self.assertEqual(status, 200)
+            self.assertIn(b"Kitchen confirmed at 32%.", body)
+            light.assert_called_once_with("kitchen", 32)
+        with patch.object(server, "switch_source", return_value=(409, {"message": "The router manages the uplink."})) as network:
+            status, body = self.fetch(self.url + "/controls/network", b"source=tmobile", **headers)
+            self.assertEqual(status, 409)
+            self.assertIn(b"The router manages the uplink.", body)
+            network.assert_called_once_with("tmobile")

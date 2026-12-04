@@ -1,5 +1,5 @@
 [Unit]
-Description=GoGoVan private read-only dashboard
+Description=GoGoVan private dashboard
 StartLimitIntervalSec=0
 
 [Service]

@@ -1,0 +1,44 @@
+* { box-sizing: border-box; }
+:root { color-scheme: dark; --bg: #07070f; --surface: #11111e; --surface2: #18182a; --text: #e8e8f0; --muted: #b0b0cd; --line: #323245; --blue: #62c9f8; }
+body { margin: 0 auto; padding: 0 0 calc(24px + env(safe-area-inset-bottom)); max-width: 430px; color: var(--text); background: var(--bg); font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 8px; padding: calc(18px + env(safe-area-inset-top)) 15px 18px; }
+header strong { font-size: 20px; letter-spacing: -.6px; }
+header img { width: 32px; height: 32px; object-fit: contain; }
+.app-nav { display: flex; gap: 4px; padding: 3px; margin: 0 12px 14px; border-radius: 12px; background: var(--surface); }
+.app-nav a { display: grid; flex: 1; place-items: center; min-height: 40px; text-decoration: none; color: var(--muted); font-size: 14px; font-weight: 600; border-radius: 10px; }
+.app-nav a[aria-current="page"] { background: var(--surface2); color: var(--blue); }
+main { margin: 0 12px; }
+main > h1 { margin: 0 4px 8px; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .8px; }
+.control-card, .lights-card { padding: 16px; margin: 0 0 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+h2, .control-card h1 { font-size: 21px; margin: 0 0 6px; letter-spacing: -.4px; }
+h3 { margin: 0; font-size: 16px; }
+p { margin: 6px 0 12px; }
+.detail, .light-state, dt, small { color: var(--muted); font-size: 14px; }
+.lights-group { margin-top: 16px; }
+.lights-group h3 { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
+.light-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.light-label { display: grid; gap: 2px; }
+.light-label strong { font-size: 15px; }
+.light-input { display: flex; align-items: center; gap: 2px; }
+.light-input span { color: var(--muted); font-size: 12px; }
+.light-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.light-actions button { padding: 5px 8px; }
+.light-actions input[type="number"] { width: 3.6em; }
+@media (max-width: 350px) {
+  .control-card, .lights-card { padding: 12px; }
+  .light-actions { gap: 3px; }
+  .light-actions input[type="number"] { width: 3.0em; }
+  .light-row { gap: 4px; }
+  .light-form { gap: 3px; }
+}
+.light-row:last-child { padding-bottom: 0; }
+.light-form, .awning-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+input, button, .return { font: inherit; font-size: 15px; border-radius: 9px; }
+button, .return { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 5px 12px; border: 1px solid var(--line); background: var(--surface2); color: var(--blue); font-weight: 600; }
+input[type="number"] { width: 4.3em; min-height: 44px; padding: 5px; border: 1px solid var(--line); color: var(--text); background: var(--bg); }
+button:disabled, input:disabled { color: #9292a9; background: #1b1b29; border-color: #30303d; }
+a { color: var(--blue); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.awning-status { margin: 12px 0; }
+.awning-status div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.awning-status dd { margin: 0; text-align: right; }

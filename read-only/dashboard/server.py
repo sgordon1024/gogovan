@@ -1,20 +1,46 @@
-"""HTTP access to the GoGoVan read-only dashboard."""
+"""Serve the private dashboard and its two owner-authorized actions."""
 
+import hmac
+import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl
 
-from power_screen import render
+from controls_page import receipt, render_controls
+from lights_screen import set_light
+from network_control import switch_source
 from network_screen import render_network
+from power_screen import render
 
-ASSETS = {route: Path(__file__).with_name(route[1:]) for route in ("/logo.png", "/app-icon.png")}
-POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
-          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+STATIC = {path: (Path(__file__).with_name(path[1:]), mime) for path, mime in (
+    ("/logo.png", "image/png"), ("/app-icon.png", "image/png"), ("/controls.css", "text/css; charset=utf-8"))}
+ACTIONS = {"/controls/light", "/controls/network"}
+POLICY = ("default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
+          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
+def read_proxy_key():
+    try:
+        config = json.loads((Path.home() / ".config/gogovan/controls.json").read_text())
+        key = config["key"]
+        return key if isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key) else ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10
+
     def log_message(self, *_):
         pass
+
+    def owner(self):
+        expected = getattr(self.server, "proxy_key", "")
+        supplied = self.headers.get_all("X-GoGoVan-Proxy-Key", [])
+        return bool(expected and len(supplied) == 1 and supplied[0].isascii()
+                    and hmac.compare_digest(expected, supplied[0]))
 
     def reply(self, status, content_type, body, *, head=False):
         self.send_response(status)
@@ -30,13 +56,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self, *, head=False):
         route = self.path.partition("?")[0]
-        if route in ("/", "/internet"):
-            page = render() if route == "/" else render_network()
+        if route in ("/", "/internet", "/controls"):
+            if route == "/":
+                page = render()
+            elif route == "/internet":
+                page = render_network(can_control=self.owner())
+            else:
+                page = render_controls(can_control=self.owner())
             self.reply(200, "text/html; charset=utf-8", page.encode(), head=head)
         elif route == "/healthz":
-            self.reply(200, "text/plain; charset=utf-8", b"GoGoVan read-only server\n", head=head)
-        elif route in ASSETS and ASSETS[route].is_file():
-            self.reply(200, "image/png", ASSETS[route].read_bytes(), head=head)
+            self.reply(200, "text/plain; charset=utf-8", b"GoGoVan dashboard available\n", head=head)
+        elif route in STATIC and STATIC[route][0].is_file():
+            path, mime = STATIC[route]
+            self.reply(200, mime, path.read_bytes(), head=head)
         else:
             self.reply(404, "text/plain; charset=utf-8", b"Not found\n", head=head)
 
@@ -46,11 +78,51 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.route(head=True)
 
+    def form(self):
+        if self.headers.get_all("Content-Type") != ["application/x-www-form-urlencoded"]:
+            raise ValueError
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,3}", lengths[0]):
+            raise ValueError
+        length = int(lengths[0])
+        if not 0 < length <= 256:
+            raise ValueError
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError
+        pairs = parse_qsl(raw.decode("ascii"), strict_parsing=True, max_num_fields=2,
+                          keep_blank_values=True, errors="strict")
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
     def do_POST(self):
-        self.reply(405, "text/plain; charset=utf-8", b"Read-only\n")
+        if self.path not in ACTIONS:
+            self.reply(405, "text/plain; charset=utf-8", b"Unsupported action\n")
+            return
+        if not self.owner():
+            self.reply(403, "text/plain; charset=utf-8", b"Open the private owner dashboard to use controls.\n")
+            return
+        try:
+            data = self.form()
+            if self.path == "/controls/light":
+                if set(data) != {"zone", "level"} or not re.fullmatch(r"[0-9]{1,3}", data["level"]):
+                    raise ValueError
+                status, info = set_light(data["zone"], int(data["level"]))
+            else:
+                if set(data) != {"source"} or data["source"] not in {"tmobile", "starlink"}:
+                    raise ValueError
+                status, info = switch_source(data["source"])
+        except ValueError:
+            status, info = 400, {"message": "Choose a valid control and value."}
+        page = receipt(info["message"], self.path)
+        self.reply(status, "text/html; charset=utf-8", page.encode())
 
 
 if __name__ == "__main__":
     bind = os.environ.get("GOGOVAN_BIND", "127.0.0.1")
     port = int(os.environ.get("GOGOVAN_PORT", "8766"))
-    ThreadingHTTPServer((bind, port), Handler).serve_forever()
+    server = ThreadingHTTPServer((bind, port), Handler)
+    server.proxy_key = read_proxy_key()
+    server.serve_forever()
