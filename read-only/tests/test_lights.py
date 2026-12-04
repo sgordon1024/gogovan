@@ -54,7 +54,9 @@ class LightsTest(unittest.TestCase):
             self.assertEqual(lights.set_light("awning", 80)[0], 503)
             page = lights.lights_html(True)
             self.assertEqual(page.count(">Unknown<"), 8)
-            self.assertEqual(page.count('required value="" disabled'), 8)
+            self.assertNotIn('<form', page)
+            self.assertIn('<details class="zone-inventory"><summary>8 light zones</summary>', page)
+            self.assertIn('Recheck connection', page)
             self.assertIn("cannot see the house lighting interface", page)
             bus.assert_not_called()
         bus = FakeBus(status(0x16, 80))
@@ -98,10 +100,53 @@ class LightsTest(unittest.TestCase):
         with patch.object(lights, "lights_state", return_value=({"kitchen": 20}, "")):
             viewer = lights.lights_html(False)
             controller = lights.lights_html(True)
-        self.assertIn('required value="20" disabled', viewer)
-        self.assertIn('required value="20">', controller)
-        self.assertEqual(controller.count('required value="" disabled'), 7)
+        self.assertNotIn('type="range"', viewer)
+        self.assertNotIn('<form', viewer)
+        self.assertIn('value="20" aria-label="Kitchen brightness"', controller)
+        self.assertIn('aria-label="Kitchen minimum brightness"', controller)
+        self.assertIn('aria-label="Kitchen full brightness"', controller)
+        self.assertNotIn('role="switch"', controller)
+        self.assertEqual(controller.count('class="light-row zone-summary"'), 7)
         self.assertIn("remaining lights", controller)
+
+    def test_group_checks_all_zones_and_applies_original_80_percent(self):
+        sender = FakeBus(status(0x15, 0), status(0x17, 0))
+        observer = FakeBus(status(0x15, 160), status(0x17, 160))
+        code, message = self.command("exterior", 80, sender, observer)
+        self.assertEqual(code, 200)
+        self.assertEqual(len(sender.sent), 3)
+        self.assertEqual([lights.FRAME.unpack(f)[2][0] for f in sender.sent[1:]], [0x15, 0x17])
+        self.assertIn("confirmed", message["message"])
+        missing_step = FakeBus(status(0x15, 0))
+        self.assertEqual(self.command("exterior", 80, missing_step)[0], 503)
+        self.assertEqual(missing_step.sent, [])
+        self.assertEqual(self.command("exterior", 100)[0], 400)
+
+    def test_group_reports_unconfirmed_zone_and_remembers_previous_brightness(self):
+        sender = FakeBus(status(0x15, 40), status(0x17, 68))
+        observer = FakeBus(status(0x15, 0))
+        code, response = self.command("exterior", 0, sender, observer)
+        self.assertEqual(code, 504)
+        self.assertIn("Step", response["message"])
+        self.assertNotIn("Awning light", response["message"])
+        with patch.object(lights, "lights_state", return_value=({"awning": 0, "step": 0}, "")):
+            page = lights.lights_html(True)
+        self.assertIn('value="34" class="zone-toggle" aria-label="Step power"', page)
+        self.assertIn('aria-label="Exterior lights" aria-checked="false"', page)
+        self.assertNotIn('aria-label="Interior lights"', page)
+
+    def test_partial_group_write_does_not_claim_all_lights_changed(self):
+        class InterruptingBus(FakeBus):
+            def send(self, frame):
+                if len(self.sent) == 2:
+                    raise OSError("Bus went offline")
+                return super().send(frame)
+        sender = InterruptingBus(status(0x15, 0), status(0x17, 0))
+        observer = FakeBus(status(0x15, 160))
+        code, response = self.command("exterior", 80, sender, observer)
+        self.assertEqual(code, 504)
+        self.assertIn("Step", response["message"])
+        self.assertEqual(len(sender.sent), 2)
 
 
 if __name__ == "__main__":

@@ -13,12 +13,14 @@ from lights_screen import set_light
 from network_control import switch_source
 from network_screen import render_network
 from power_screen import render
+from rope_screen import set_rope
 
 STATIC = {path: (Path(__file__).with_name(path[1:]), mime) for path, mime in (
-    ("/logo.png", "image/png"), ("/app-icon.png", "image/png"), ("/controls.css", "text/css; charset=utf-8"))}
-ACTIONS = {"/controls/light", "/controls/network"}
+    ("/logo.png", "image/png"), ("/app-icon.png", "image/png"), ("/controls.css", "text/css; charset=utf-8"),
+    ("/lights.css", "text/css; charset=utf-8"), ("/lights.js", "text/javascript; charset=utf-8"))}
+ACTIONS = {"/controls/light", "/controls/network", "/controls/rope"}
 POLICY = ("default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
-          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+          "script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
 def read_proxy_key():
@@ -110,6 +112,10 @@ class Handler(BaseHTTPRequestHandler):
                 if set(data) != {"zone", "level"} or not re.fullmatch(r"[0-9]{1,3}", data["level"]):
                     raise ValueError
                 status, info = set_light(data["zone"], int(data["level"]))
+            elif self.path == "/controls/rope":
+                if set(data) != {"action", "value"}:
+                    raise ValueError
+                status, info = set_rope(data["action"], data["value"])
             else:
                 if set(data) != {"source"} or data["source"] not in {"tmobile", "starlink"}:
                     raise ValueError

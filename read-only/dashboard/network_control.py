@@ -90,7 +90,7 @@ def status(route=None):
     route = outbound_route() if route is None else route
     router_url = _router_url(route)
     if router_url:
-        return SourceState("To switch between T-Mobile and Starlink, join the van Wi-Fi and sign in to the router. Under Internet, "
+        return SourceState("Join the van Wi-Fi and sign in to the router to choose T-Mobile or Starlink. Under Internet, "
                            "choose Repeater, then Switch Network or Connect.", router_url=router_url)
     unavailable = SourceState("Direct switching is unavailable. The app cannot verify which device "
                               "controls the van’s internet source.")

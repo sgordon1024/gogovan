@@ -6,7 +6,7 @@ This directory contains the Pi dashboard, its Victron GX collector and the optio
 
 - **Power** shows battery charge, voltage, current, temperature and net watts, solar production and yield, and inverter and AC input readings when their sources supply them. Each measurement has its own receipt time. After 60 seconds, the screen shows the age of the last report. A missing input stays unknown. Battery time to go appears when the GX supplies an estimate during discharge.
 - **Internet** shows the Pi’s cached NetworkManager connectivity result, outbound IPv4 interface, Ethernet link and Wi-Fi link. On the GL.iNet installation, the source picker opens the local router admin panel. While on the van Wi-Fi, choose Internet, Repeater, then Switch Network to select a saved T-Mobile or Starlink network. The default route alone cannot identify the provider.
-- **Controls** shows eight Firefly lighting zones. Each level is a fresh observation from the coach controller. The owner can turn off a zone or set its brightness to a whole percentage from 0 to 100. Sending a change requires a current reading for that zone on `can1`. A successful change requires a matching report after the command. The awning light is a separate lighting zone. The awning motor buttons stay disabled until a verified Park input and a confirmed stop path are available.
+- **Controls** shows eight Firefly lighting zones. Each level is a fresh observation from the coach controller. Tap a zone name to toggle it, drag the brightness slider or use the moon and sun for 1% and 100%. Interior and Exterior switches command their group and check each zone. When the Pi cannot see the controller, the page shows its status and a Recheck connection link. Sending a change requires a current reading for that zone on `can1`. A successful change requires a matching report after the command. The awning light is a separate lighting zone. The awning panel explains when to use the factory switch. App movement requires a verified Park input and a confirmed stop path.
 - The screens support a phone Home Screen icon. The collector listens for Victron notifications and sends read requests every 30 seconds.
 
 ## Deploy the Pi
@@ -20,7 +20,7 @@ mkdir -p "$HOME/gogovan-private-dashboard" "$HOME/gogovan-recovery-staged"
 mkdir -p "$HOME/.config/gogovan" "$HOME/.config/systemd/user" "$HOME/.local/state/gogovan"
 python3 -m venv "$HOME/gogovan-recovery-env"
 "$HOME/gogovan-recovery-env/bin/pip" install -r collector/requirements.txt
-cp dashboard/*.py dashboard/*.html dashboard/*.png dashboard/*.css "$HOME/gogovan-private-dashboard/"
+cp dashboard/*.py dashboard/*.html dashboard/*.png dashboard/*.css dashboard/*.js "$HOME/gogovan-private-dashboard/"
 cp collector/read-only-telemetry.py "$HOME/gogovan-recovery-staged/"
 cp services/*.service "$HOME/.config/systemd/user/"
 ```
@@ -52,6 +52,8 @@ For the GL.iNet installation, set `GOGOVAN_ROUTER_ADMIN_IP` in the Pi dashboard 
 
 Lighting uses the original Firefly G12 zone map and the Pi's SocketCAN interface through Python's standard library. The driver and coach bus must already be available as `can1`. The legacy MQTT command bridge is unnecessary. Connecting the vehicle OBD reader by itself does not supply this coach bus or a gear signal. No awning motion endpoint is installed.
 
+The original rope light has its own Bluetooth controller. Set `GOGOVAN_ROPE_ADDRESS` to its known address and `GOGOVAN_BLE_PYTHON` to a local Python executable with Bleak in the Pi's private dashboard environment. Set the desired brightness before selecting a color or turning the strip on. The controller accepts power and solid-color commands and does not report the actual lamp state. A successful receipt refers to the controller accepting the write. Its connection is independent of the Firefly adapter.
+
 ## Verification and version history
 
 On the Pi, use the project virtual environment:
@@ -60,4 +62,4 @@ On the Pi, use the project virtual environment:
 "$HOME/gogovan-recovery-env/bin/python" -m unittest discover -s tests
 ```
 
-The regression tests cover navigation, private control access, simulated lighting commands and readback, the awning lock, internet selection, missing and stale measurements, and read-only GX polling. For each release, compare the SHA-256 of the deployed sources and images against the Git checkout and verify the branch head on GitHub. Runtime measurements and machine-specific configuration belong in the local configuration and state directories.
+The regression tests cover navigation, private control access, simulated lighting commands and readback, the awning lock, internet selection, missing and stale measurements, and read-only GX polling. For phone interaction coverage, run `python tests/browser_lights.py` and `python tests/browser_rope.py` in a Python 3.10+ environment with Playwright and Chromium installed. Set `GOGOVAN_TEST_BROWSER=webkit` for the rope light WebKit check. Both use isolated local fixtures. For each release, compare the SHA-256 of the deployed sources and images against the Git checkout and verify the branch head on GitHub. Runtime measurements and machine-specific configuration belong in the local configuration and state directories.

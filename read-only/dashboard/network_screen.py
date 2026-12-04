@@ -28,9 +28,9 @@ def _source_picker(state, can_control):
     details = escape(state.message)
     if state.router_url:
         if not can_control:
-            return '<p class="detail">Open the private dashboard to choose T-Mobile or Starlink.</p>'
+            return '<p class="detail">This view is read-only. Open GoGoVan through Tailscale using the owner account to see the router link.</p>'
         return (f'<p class="detail">{details}</p><a class="router" rel="noreferrer" '
-                f'href="{escape(state.router_url, quote=True)}">Open router</a>')
+                f'href="{escape(state.router_url, quote=True)}">Open router controls</a>')
     buttons = []
     for source, name in network_control.PROVIDERS.items():
         current = state.active == source
@@ -38,7 +38,7 @@ def _source_picker(state, can_control):
         label = name + (" · Active" if current else "")
         buttons.append(f'<button name="source" value="{source}"{disabled}>{label}</button>')
     if state.available and not can_control:
-        details = "Open the private dashboard to switch the van’s internet source."
+        details = "This view is read-only. Open GoGoVan through Tailscale using the owner account to switch sources."
     return ('<form method="post" action="/controls/network">'
             + "".join(buttons) + f'</form><p class="detail">{details}</p>')
 

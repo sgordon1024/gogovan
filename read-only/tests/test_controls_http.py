@@ -43,7 +43,7 @@ class ControlAccessTest(unittest.TestCase):
             return response.status, response.read()
 
     def test_only_named_owner_enables_forms(self):
-        marker = b"Apply kitchen brightness"
+        marker = b'aria-label="Kitchen brightness"'
         with patch("lights_screen.lights_state", return_value=({"kitchen": 32}, "")):
             for url, headers, enabled in (
                 (self.url, {"Tailscale-User-Login": self.owner}, True),
@@ -54,8 +54,8 @@ class ControlAccessTest(unittest.TestCase):
                 with self.subTest(url=url, enabled=enabled):
                     status, page = self.fetch(url + "/controls?check=1", **headers)
                     self.assertEqual(status, 200)
-                    self.assertIn(marker, page)
-                    self.assertEqual(b'value="32" disabled' not in page, enabled)
+                    self.assertEqual(marker in page, enabled)
+                    self.assertIn(b"Kitchen", page)
                     self.assertNotIn(self.pi.proxy_key.encode(), page)
 
     def test_owner_and_browser_origin_required_before_action(self):
@@ -69,14 +69,18 @@ class ControlAccessTest(unittest.TestCase):
             (self.url, "light", owner_headers, b"zone=bed&level=3&other=a", 400),
             (self.url, "network", owner_headers, b"source=anything", 400),
             (self.url, "awning", owner_headers, b"direction=extend", 405),
+            (self.url, "rope", {}, b"action=power&value=on", 403),
+            (self.direct, "rope", owner_headers, b"action=power&value=off", 403),
+            (self.url, "rope", owner_headers, b"action=power&source=other", 400),
         )
-        with patch.object(server, "set_light") as light, patch.object(server, "switch_source") as network:
+        with patch.object(server, "set_light") as light, patch.object(server, "switch_source") as network, patch.object(server, "set_rope") as rope:
             for url, action, headers, data, expected in cases:
                 with self.subTest(action=action, status=expected):
                     status, _ = self.fetch(url + "/controls/" + action, data, **headers)
                     self.assertEqual(status, expected)
             light.assert_not_called()
             network.assert_not_called()
+            rope.assert_not_called()
 
     def test_owner_forms_dispatch_and_show_backend_outcome(self):
         headers = {"Tailscale-User-Login": self.owner, "Origin": self.origin}
@@ -85,6 +89,11 @@ class ControlAccessTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(b"Kitchen confirmed at 32%.", body)
             light.assert_called_once_with("kitchen", 32)
+        with patch.object(server, "set_rope", return_value=(200, {"message": "Controller accepted amber."})) as rope:
+            status, body = self.fetch(self.url + "/controls/rope", b"action=color&value=amber", **headers)
+            self.assertEqual(status, 200)
+            self.assertIn(b"Controller accepted amber.", body)
+            rope.assert_called_once_with("color", "amber")
         with patch.object(server, "switch_source", return_value=(409, {"message": "The router manages the uplink."})) as network:
             status, body = self.fetch(self.url + "/controls/network", b"source=tmobile", **headers)
             self.assertEqual(status, 409)

@@ -9,8 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-PAGES = {"/", "/internet", "/controls", "/logo.png", "/app-icon.png", "/controls.css", "/healthz"}
-ACTIONS = {"/controls/light", "/controls/network"}
+PAGES = {"/", "/internet", "/controls", "/logo.png", "/app-icon.png", "/controls.css", "/lights.css", "/lights.js", "/healthz"}
+ACTIONS = {"/controls/light", "/controls/network", "/controls/rope"}
 HEADERS = ("Content-Type", "Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy")
 MAX_BODY = 4 * 1024 * 1024
 
@@ -66,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         request = Request(self.server.upstream + route, data=data, headers=headers)
-        timeout = 55 if route == "/controls/network" else 12
+        timeout = 55 if route in ACTIONS else 20
         try:
             try:
                 response = OPENER.open(request, timeout=timeout)
