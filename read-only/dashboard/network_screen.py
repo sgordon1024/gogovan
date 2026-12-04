@@ -30,7 +30,8 @@ def _source_picker(state, can_control):
         if not can_control:
             return '<p class="detail">This view is read-only. Open GoGoVan through Tailscale using the owner account to see the router link.</p>'
         return (f'<p class="detail">{details}</p><a class="router" rel="noreferrer" '
-                f'href="{escape(state.router_url, quote=True)}">Open router controls</a>')
+                f'href="{escape(state.router_url, quote=True)}">Open router controls</a>'
+                f'<p class="detail">Local address <code>{escape(state.router_url.rstrip("/"))}</code></p>')
     buttons = []
     for source, name in network_control.PROVIDERS.items():
         current = state.active == source

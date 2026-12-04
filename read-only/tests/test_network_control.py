@@ -76,6 +76,8 @@ class NetworkTest(unittest.TestCase):
         self.assertNotIn("href=", screen._source_picker(state, False))
         self.assertIn("read-only", screen._source_picker(state, False))
         self.assertIn("Open router controls", screen._source_picker(state, True))
+        self.assertIn(f"<code>http://{GATEWAY}</code>", screen._source_picker(state, True))
+        self.assertNotIn(GATEWAY, screen._source_picker(state, False))
         self.assertIn("Switch Network", state.message)
         self.assertEqual(control.switch_source("starlink")[0], 409)
         self.checkpoint.assert_not_called()
