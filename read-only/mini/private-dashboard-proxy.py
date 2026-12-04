@@ -9,7 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-PAGES = {"/", "/internet", "/controls", "/logo.png", "/app-icon.png", "/controls.css", "/lights.css", "/lights.js", "/healthz"}
+CAMERA_PAGES = {"/camera", "/camera.css", "/camera.js"}
+PAGES = CAMERA_PAGES | {"/", "/internet", "/controls", "/logo.png", "/app-icon.png", "/controls.css", "/lights.css", "/lights.js", "/healthz"}
 ACTIONS = {"/controls/light", "/controls/network", "/controls/rope"}
 HEADERS = ("Content-Type", "Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy")
 MAX_BODY = 4 * 1024 * 1024
@@ -61,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def forward(self, route, *, data=None, head=False):
         headers = {}
-        if route in ACTIONS | {"/controls", "/internet"} and self.owner():
+        if route in ACTIONS | CAMERA_PAGES | {"/controls", "/internet"} and self.owner():
             headers["X-GoGoVan-Proxy-Key"] = self.server.controls["key"]
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -83,6 +84,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_get(self, *, head=False):
         route = self.path.partition("?")[0]
+        if route in CAMERA_PAGES and not self.owner():
+            self.reply(403, b"Open Camera through the private owner dashboard.\n", head=head)
+            return
         if route in PAGES:
             self.forward(route, head=head)
         else:

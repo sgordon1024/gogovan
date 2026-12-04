@@ -18,6 +18,13 @@ from rope_screen import set_rope
 STATIC = {path: (Path(__file__).with_name(path[1:]), mime) for path, mime in (
     ("/logo.png", "image/png"), ("/app-icon.png", "image/png"), ("/controls.css", "text/css; charset=utf-8"),
     ("/lights.css", "text/css; charset=utf-8"), ("/lights.js", "text/javascript; charset=utf-8"))}
+CAMERA_FILES = {
+    "/camera": ("camera.html", "text/html; charset=utf-8"),
+    "/camera.css": ("camera.css", "text/css; charset=utf-8"),
+    "/camera.js": ("camera.js", "text/javascript; charset=utf-8"),
+}
+CAMERA_POLICY = ("default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; "
+                 "connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 ACTIONS = {"/controls/light", "/controls/network", "/controls/rope"}
 POLICY = ("default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
           "script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -44,13 +51,13 @@ class Handler(BaseHTTPRequestHandler):
         return bool(expected and len(supplied) == 1 and supplied[0].isascii()
                     and hmac.compare_digest(expected, supplied[0]))
 
-    def reply(self, status, content_type, body, *, head=False):
+    def reply(self, status, content_type, body, *, head=False, policy=POLICY):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", POLICY)
+        self.send_header("Content-Security-Policy", policy)
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         if not head:
@@ -66,6 +73,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 page = render_controls(can_control=self.owner())
             self.reply(200, "text/html; charset=utf-8", page.encode(), head=head)
+        elif route in CAMERA_FILES:
+            if not self.owner():
+                self.reply(403, "text/plain; charset=utf-8",
+                           b"Open Camera through the private owner dashboard.\n", head=head)
+                return
+            filename, mime = CAMERA_FILES[route]
+            self.reply(200, mime, Path(__file__).with_name(filename).read_bytes(),
+                       head=head, policy=CAMERA_POLICY)
         elif route == "/healthz":
             self.reply(200, "text/plain; charset=utf-8", b"GoGoVan dashboard available\n", head=head)
         elif route in STATIC and STATIC[route][0].is_file():

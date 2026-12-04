@@ -84,7 +84,7 @@ a{{color:var(--blue)}}main{{margin:0 12px}}
 .app-nav a[aria-current="page"]{{background:var(--surface2);color:var(--blue)}}
 .app-nav a:focus-visible{{outline:2px solid var(--blue);outline-offset:-2px}}
 </style></head><body><header><img src="/logo.png" alt=""><strong>GoGoVan</strong></header>
-<nav class="app-nav" aria-label="GoGoVan"><a href="/">Power</a><a href="/internet" aria-current="page">Internet</a><a href="/controls">Controls</a></nav>
+<nav class="app-nav" aria-label="GoGoVan"><a href="/">Power</a><a href="/internet" aria-current="page">Internet</a><a href="/controls">Controls</a><a href="/camera">Camera</a></nav>
 <main><section class="card"><div class="hero"><h1>Internet</h1><div class="value">{status}</div><p class="detail">Outbound route · {route}</p></div>
 <dl class="net-selector"><div><dt>Ethernet link</dt><dd>{ethernet}</dd></div><div><dt>Wi-Fi link</dt><dd>{wifi}</dd></div></dl>
 </section><section class="card sources" aria-labelledby="source-title"><h2 id="source-title">Internet source</h2>{source}</section><footer>Pi network status read at {stamp}</footer></main></body></html>"""

@@ -9,7 +9,7 @@ from rope_screen import rope_html
 
 def page(title, body, current="/controls"):
     nav = []
-    for path, label in (("/", "Power"), ("/internet", "Internet"), ("/controls", "Controls")):
+    for path, label in (("/", "Power"), ("/internet", "Internet"), ("/controls", "Controls"), ("/camera", "Camera")):
         selected = ' aria-current="page"' if path == current else ""
         nav.append(f'<a href="{path}"{selected}>{label}</a>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07070F">
+  <link rel="apple-touch-icon" href="/app-icon.png">
+  <link rel="stylesheet" href="/controls.css">
+  <link rel="stylesheet" href="/camera.css">
+  <script src="/camera.js" defer></script>
+  <title>GoGoVan · Camera</title>
+</head>
+<body>
+  <header><img src="/logo.png" alt=""><strong>GoGoVan</strong></header>
+  <nav class="app-nav" aria-label="GoGoVan">
+    <a href="/">Power</a><a href="/internet">Internet</a><a href="/controls">Controls</a><a href="/camera" aria-current="page">Camera</a>
+  </nav>
+  <main>
+    <h1>Roof camera</h1>
+    <section class="camera-card" aria-labelledby="device-name">
+      <div class="camera-heading">
+        <h2 id="device-name">Tapo C217</h2>
+        <span class="device-detail">Hardware unpaired</span>
+      </div>
+      <div class="viewfinder">
+        <canvas id="camera-frame" width="720" height="405" role="img" aria-label="Simulated campsite view with desert mountains and Joshua trees"></canvas>
+        <span class="feed-label">Simulated feed</span>
+        <time class="frame-time" id="frame-time" aria-hidden="true"></time>
+        <div id="signal-message">Starting simulator…</div>
+      </div>
+      <div class="connection-row">
+        <span role="status" aria-live="polite" id="camera-status">Starting simulator…</span>
+        <button id="connection-toggle" type="button" disabled>Disconnect</button>
+      </div>
+    </section>
+    <section class="control-card pointing-card" aria-labelledby="pointing-title">
+      <h2 id="pointing-title">Pan and tilt</h2>
+      <div class="pointing-body">
+        <dl class="pose" aria-live="off">
+          <div><dt>Pan</dt><dd id="pan-value">0°</dd></div>
+          <div><dt>Tilt</dt><dd id="tilt-value">0°</dd></div>
+        </dl>
+        <div class="direction-pad" role="group" aria-label="Camera directions">
+          <button type="button" data-move="up" aria-label="Tilt up" title="Tilt up" disabled><span class="chevron up" aria-hidden="true"></span></button>
+          <button type="button" data-move="left" aria-label="Pan left" title="Pan left" disabled><span class="chevron left" aria-hidden="true"></span></button>
+          <button type="button" data-move="center" aria-label="Center camera" title="Center camera" disabled><span class="center-icon" aria-hidden="true"></span></button>
+          <button type="button" data-move="right" aria-label="Pan right" title="Pan right" disabled><span class="chevron right" aria-hidden="true"></span></button>
+          <button type="button" data-move="down" aria-label="Tilt down" title="Tilt down" disabled><span class="chevron down" aria-hidden="true"></span></button>
+        </div>
+      </div>
+      <p class="camera-help">Tap the arrows to aim. The center button resets the view.</p>
+      <span class="sr-only" id="pose-announcement" role="status"></span>
+    </section>
+    <noscript><p class="detail">Enable JavaScript to run the camera simulator.</p></noscript>
+  </main>
+</body>
+</html>

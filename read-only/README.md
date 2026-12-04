@@ -9,6 +9,16 @@ This directory contains the Pi dashboard, its Victron GX collector and the optio
 - **Controls** shows eight Firefly lighting zones. Each level is a fresh observation from the coach controller. Tap a zone name to toggle it, drag the brightness slider or use the moon and sun for 1% and 100%. Interior and Exterior switches command their group and check each zone. When the Pi cannot see the controller, the page shows its status and a Recheck connection link. Sending a change requires a current reading for that zone on `can1`. A successful change requires a matching report after the command. The awning light is a separate lighting zone. The awning panel explains when to use the factory switch. App movement requires a verified Park input and a confirmed stop path.
 - The screens support a phone Home Screen icon. The collector listens for Victron notifications and sends read requests every 30 seconds.
 
+## Camera prototype
+
+Open **Camera** in the private owner dashboard. The Pi serves a simulated desert campsite that the phone renders locally. Use the directional pad or arrow keys to aim and the center button or Home key to recenter. Disconnect clears the image and locks movement. Reconnect restores the simulated view. Angles show the simulator position.
+
+The camera page, script and style require the existing owner proxy. The direct Pi address denies these routes. The simulation makes no camera, microphone or recording requests. Its content policy disallows network connections and external resources. No camera credentials or endpoints are configured.
+
+For hardware commissioning, power the C217 indoors with the included 5 V adapter first. Pair it to the van’s 2.4 GHz Wi-Fi and create a dedicated local camera account. A future Pi media bridge can pull the standard RTSP stream and query ONVIF for supported pan, tilt and stop operations. Keep camera credentials in a restricted Pi-local configuration. Expose video and controls only through the owner proxy, with the existing origin checks on real movement. Verify fresh frames, direction, stop, night-light power load, and reconnect with the WAN disconnected. The firmware, network behavior, mount fit and road suitability require physical verification.
+
+[Camera specifications](https://www.tapo.com/us/product/tapo-c217-security-camera/v1/1-pack/specs) · [Local streaming guide](https://www.tapo.com/us/faqs/how-to-view-tapo-camera-on-pc-nas-or-nvr-using-rtsponvif)
+
 ## Deploy the Pi
 
 Use Python 3.10 or newer, a reachable GX MQTT broker, and the GX portal and device instance IDs for the installation. The Internet screen uses NetworkManager and iproute2. The Python services and images in this directory are ready to copy.
@@ -62,4 +72,4 @@ On the Pi, use the project virtual environment:
 "$HOME/gogovan-recovery-env/bin/python" -m unittest discover -s tests
 ```
 
-The regression tests cover navigation, private control access, simulated lighting commands and readback, the awning lock, internet selection, missing and stale measurements, and read-only GX polling. For phone interaction coverage, run `python tests/browser_lights.py` and `python tests/browser_rope.py` in a Python 3.10+ environment with Playwright and Chromium installed. Set `GOGOVAN_TEST_BROWSER=webkit` for the rope light WebKit check. Both use isolated local fixtures. For each release, compare the SHA-256 of the deployed sources and images against the Git checkout and verify the branch head on GitHub. Runtime measurements and machine-specific configuration belong in the local configuration and state directories.
+The regression tests cover navigation, private control access, simulated lighting commands and readback, the awning lock, internet selection, missing and stale measurements, and read-only GX polling. For phone interaction coverage, run `python tests/browser_lights.py` and `python tests/browser_rope.py` in a Python 3.10+ environment with Playwright and Chromium installed. Set `GOGOVAN_TEST_BROWSER=webkit` for the rope light WebKit check. The camera test, `python tests/browser_camera.py`, supports both Chromium and WebKit. It checks camera pointing, the display limits, disconnect and reconnect, and that browser requests stay on the dashboard origin. All browser tests use isolated local fixtures. For each release, compare the SHA-256 of the deployed sources and images against the Git checkout and verify the branch head on GitHub. Runtime measurements and machine-specific configuration belong in the local configuration and state directories.

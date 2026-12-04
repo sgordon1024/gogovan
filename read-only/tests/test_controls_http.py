@@ -58,6 +58,23 @@ class ControlAccessTest(unittest.TestCase):
                     self.assertIn(b"Kitchen", page)
                     self.assertNotIn(self.pi.proxy_key.encode(), page)
 
+    def test_camera_page_and_assets_require_the_owner(self):
+        for route in ("/camera", "/camera.css", "/camera.js"):
+            for base, headers, expected in (
+                    (self.url, {"Tailscale-User-Login": self.owner}, 200),
+                    (self.url, {}, 403),
+                    (self.url, {"Tailscale-User-Login": "guest@example.invalid"}, 403),
+                    (self.url, {"X-GoGoVan-Proxy-Key": self.pi.proxy_key}, 403),
+                    (self.direct, {"Tailscale-User-Login": self.owner}, 403)):
+                with self.subTest(route=route, base=base, expected=expected):
+                    code, _ = self.fetch(base + route + "?view=1", **headers)
+                    self.assertEqual(code, expected)
+        req = Request(self.url + "/camera", headers={"Tailscale-User-Login": self.owner})
+        with self.client.open(req, timeout=3) as response:
+            self.assertIn("connect-src 'none'", response.headers["Content-Security-Policy"])
+            self.assertEqual("no-store", response.headers["Cache-Control"])
+            self.assertIn(b"Simulated feed", response.read())
+
     def test_owner_and_browser_origin_required_before_action(self):
         owner_headers = {"Tailscale-User-Login": self.owner, "Origin": self.origin}
         cases = (
