@@ -68,8 +68,9 @@ class RoutesTest(unittest.TestCase):
                 self.assertIn("no-store", response.headers["Cache-Control"])
 
     def test_icon_served_in_full(self):
-        with self.client.open(self.url + "/app-icon.png?v=1") as response:
-            self.assertEqual(response.read(), (ROOT / "dashboard" / "app-icon.png").read_bytes())
+        for filename in ("app-icon.png", "logo.png"):
+            with self.subTest(filename=filename), self.client.open(self.url + "/" + filename + "?v=1") as response:
+                self.assertEqual(response.read(), (ROOT / "dashboard" / filename).read_bytes())
 
     def test_only_display_routes_are_available(self):
         for route, method, status in (("/telemetry.json", "GET", 404), ("/", "POST", 405)):
