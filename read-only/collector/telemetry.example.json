@@ -1,0 +1,9 @@
+{
+  "broker_host": "cerbo.example.invalid",
+  "broker_port": 1883,
+  "portal_id": "YOUR_PORTAL_ID",
+  "system_instance": 0,
+  "vebus_instance": 0,
+  "solarcharger_instance": 0,
+  "output_path": "/absolute/path/to/telemetry.json"
+}

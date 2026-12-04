@@ -1,0 +1,15 @@
+[Unit]
+Description=GoGoVan private read-only dashboard
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/gogovan/dashboard.env
+ExecStart=/usr/bin/python3 %h/gogovan-private-dashboard/server.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

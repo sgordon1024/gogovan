@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="/app-icon.png">
+<meta name="theme-color" content="#07070F">
+<meta http-equiv="refresh" content="5">
+<title>GoGoVan · Power</title>
+<style>
+:root {--bg:         #07070F;
+      --surface:    #11111E;
+      --surface2:   #18182A;
+      --border:     rgba(255,255,255,0.13);
+      --txt:        #E8E8F0;
+      --txt2:       #B0B0D8;
+      --blue:       #4FC3F7;
+      --amber:      #FFA040;
+      --amber-dim:  rgba(255,160,64,0.15);
+      --green:      #66BB6A;
+      --red:        #EF5350;
+      --tog-off:    #444458;
+      --radius:     16px;}
+html, body {background: var(--bg);
+      color: var(--txt);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+      min-height: 100dvh;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.3s, color 0.3s;}
+body {max-width: 430px;
+      margin: 0 auto;
+      padding: 0 0 calc(49px + env(safe-area-inset-bottom) + 24px);
+      min-width: 320px;}
+header {display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: calc(env(safe-area-inset-top) + 6px) 20px 6px;
+      gap: 6px;}
+.card {background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 0 12px;
+      overflow: hidden;
+      transition: background 0.3s, border-color 0.3s;}
+.batt-hero-area {padding: 20px 20px 14px;
+      position: relative;}
+.batt-hero-label {font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.8px;
+      text-transform: uppercase;
+      color: var(--txt2);
+      margin-bottom: 8px;}
+.batt-hero-soc {font-size: 56px;
+      font-weight: 800;
+      letter-spacing: -2px;
+      line-height: 1;
+      margin-bottom: 4px;
+      color: var(--blue);}
+.batt-hero-voltage {font-size: 14px;
+      color: var(--txt2);
+      font-weight: 500;}
+.batt-bar-track {height: 5px;
+      background: rgba(79,195,247,0.12);
+      overflow: hidden;}
+.batt-bar-fill {height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, rgba(79,195,247,0.55) 0%, #4FC3F7 100%);
+      transition: width 1.5s ease;
+      min-width: 3px;}
+#battCard {position: relative;}
+#batt-bolt {position: absolute;
+      fill: #ffffff;
+      opacity: 0;
+      pointer-events: none;
+      filter: drop-shadow(0 0 6px rgba(255,255,255,0.9))
+              drop-shadow(0 0 18px rgba(79,195,247,0.8))
+              drop-shadow(0 0 36px rgba(79,195,247,0.4));}
+.power-strip-3, .power-strip-4 {display: grid;
+      border-top: 1px solid var(--border);}
+.power-strip-3 {grid-template-columns: 1fr 1fr 1fr;}
+.power-cell {background: var(--surface);
+      padding: clamp(12px,3vw,16px) clamp(10px,3vw,14px);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: background 0.3s;
+      position: relative;}
+.power-label {font-size: 12px; color: var(--txt2); font-weight: 500; white-space: nowrap; overflow: hidden;}
+.power-value {font-size: clamp(15px,4vw,20px); font-weight: 700; letter-spacing: -0.5px; line-height: 1; white-space: nowrap; overflow: hidden;}
+.power-sub {font-size: 12px; color: var(--txt2); white-space: nowrap; overflow: hidden;}
+
+* { box-sizing: border-box }
+body { min-width: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+header { flex-direction: row; justify-content: space-between; padding: calc(env(safe-area-inset-top) + 18px) 15px 18px; gap: 10px; }
+.brand { display:flex; align-items:center; gap:8px; }
+.brand img { width:32px; height:32px; object-fit:contain; }
+h1 { font-size:20px; letter-spacing:-.6px; margin:0; }
+.status { font-size:12px; color:var(--txt2); text-align:right; }
+.status::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:5px; background:var(--amber); }
+.connected::before { background:var(--green); }
+.past, .delayed { color:var(--amber); }
+.soc-stamp { font-size:12px; margin:0 0 9px; }
+.live { color:var(--txt2); }
+.power-cell { min-width:0; }
+.power-cell + .power-cell { border-left:1px solid var(--border); }
+.power-sub { line-height:1.3; white-space:normal; overflow:visible; }
+.batt-bar-fill { min-width:0; }
+#batt-bolt { opacity:1; right:20px; top:20px; width:22px; height:22px; fill:var(--blue); filter:none; }
+[hidden] { display:none !important; }
+.section-label-row { display:flex; align-items:center; padding:0 24px; margin:16px 0 8px; min-height:32px; }
+.section-label { margin:0; font-size:13px; font-weight:700; letter-spacing:.8px; text-transform:uppercase; color:var(--txt2); }
+.inverter-card { padding:16px 20px; display:flex; flex-direction:column; gap:14px; }
+.inv-shore-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.inv-shore-dot { width:7px; height:7px; border-radius:50%; background:var(--txt2); flex:none; }
+.inv-shore-dot.connected { background:var(--green); box-shadow:0 0 6px var(--green); }
+.inv-shore-label { font-size:13px; font-weight:600; }
+.detail-grid { margin:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:15px 12px; }
+.detail-grid:empty { display:none; }
+.detail-grid > div { min-width:0; }
+.detail-grid dt { color:var(--txt2); font-size:12px; line-height:1.35; }
+.detail-grid dd { margin:3px 0 0; font-size:16px; line-height:1.2; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.detail-grid small, .inv-shore-row small { display:block; margin-top:3px; font-size:12px; font-weight:400; }
+.battery-details { border-top:1px solid var(--border); padding:13px 18px; }
+@media(max-width:360px) { .detail-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.app-nav { display:flex; gap:4px; margin:0 12px 14px; padding:3px; border-radius:12px; background:var(--surface); }
+.app-nav a { flex:1; display:grid; place-items:center; min-height:40px; border-radius:10px; color:var(--txt2); font-size:14px; font-weight:600; text-decoration:none; }
+.app-nav a[aria-current="page"] { background:var(--surface2); color:var(--blue); }
+.app-nav a:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+</style>
+</head>
+<body>
+<header><div class="brand"><img src="/logo.png" alt=""><h1>GoGoVan</h1></div><span class="status ${status_class}">${status}</span></header>
+<nav class="app-nav" aria-label="GoGoVan"><a href="/" aria-current="page">Power</a><a href="/internet">Internet</a></nav>
+<main id="tab-power" aria-label="Power">
+<div class="card" id="battCard">
+  <div class="batt-hero-area">
+    <div class="batt-hero-label">Battery</div>
+    <div class="batt-hero-soc" id="battPct">${soc}</div>
+    <div class="soc-stamp ${soc_class}">${soc_stamp}</div>
+    <div class="batt-hero-voltage" id="battSub">${voltage} <span class="${voltage_class}">· ${voltage_stamp}</span></div>
+    <svg id="batt-bolt" ${bolt} aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M13 2L4 13h7l-2 9 11-11h-7z"/></svg>
+  </div>
+  <div class="batt-bar-track" aria-hidden="true"><div class="batt-bar-fill" id="battBar" style="width:${bar_width}%"></div></div>
+  <div class="power-strip-3" id="powerStrip">
+    <div class="power-cell"><div class="power-label">Solar</div><div class="power-value" id="solarW">${solar}</div><div class="power-sub ${solar_class}">${solar_stamp}</div></div>
+    <div class="power-cell"><div class="power-label">Net Power</div><div class="power-value" id="battA">${power}</div><div class="power-sub" id="battALabel">${direction}</div><div class="power-sub ${power_class}">${power_stamp}</div></div>
+    <div class="power-cell"><div class="power-label">AC Load</div><div class="power-value" id="acLoad">${load}</div><div class="power-sub ${load_class}">${load_stamp}</div></div>
+  </div>
+  ${battery_details}
+</div>
+${inverter_details}
+${solar_details}
+</main>
+</body></html>
+

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.stevegordon.gogovan-dashboard-proxy</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/python3</string>
+    <string>/ABSOLUTE/PATH/TO/read-only/mini/private-dashboard-proxy.py</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>GOGOVAN_UPSTREAM</key><string>http://pi.example.invalid:8766</string>
+    <key>GOGOVAN_PROXY_PORT</key><string>18769</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict></plist>

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+dashboard.env
+telemetry.json
+*.log
+.DS_Store

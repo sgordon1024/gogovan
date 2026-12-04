@@ -1,0 +1,14 @@
+[Unit]
+Description=GoGoVan read-only telemetry
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/gogovan-recovery-env/bin/python %h/gogovan-recovery-staged/read-only-telemetry.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
