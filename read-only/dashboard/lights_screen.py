@@ -1,11 +1,13 @@
 """Eight Firefly light zones from the original GoGoVan house controller."""
 
+import json
 import os
 import socket
 import struct
+import subprocess
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from html import escape
 from pathlib import Path
 
@@ -33,8 +35,21 @@ LISTEN_ONLY_INTERFACE = "ggvlisten0"
 FRAME = struct.Struct("=IB3x8s")
 DIMMER_COMMAND = 0x80000000 | 0x19FEDB44
 ADDRESS_CLAIM = FRAME.pack(0x80000000 | 0x18EEFF44, 8, bytes.fromhex("0000000000008000"))
+# Directed RV-C REQUEST_DGN for all DC_DIMMER_STATUS instances on the G12.
+REQUEST_LEVELS = FRAME.pack(0x98EA9B44, 8, bytes.fromhex("dafe01ffffffffff"))
+QUERY_INTERVAL = 5.0
 ZONE_INSTANCES = {key: instance for instance, key in INSTANCES.items()}
-WRITE_LOCK = threading.Lock()
+# Confirmed active dimmers report about every two seconds. A real Off report
+# may be one-shot; keep it briefly while other G12 traffic is still fresh.
+FRESH_SECONDS = 8.0
+OFF_SECONDS = 60.0
+# Linux SO_TIMESTAMPNS_NEW uses two signed 64-bit integers on 32/64-bit Pi OS.
+SO_TIMESTAMPNS_NEW = 64
+TIMESPEC = struct.Struct("=qq")
+CLAIM_LOCK = threading.Lock()
+ZONE_LOCKS = {key: threading.Lock() for key in ZONES}
+PREVIEWS = {}
+LAST_CLAIM = (None, 0.0)
 GROUP_TARGETS = {name.lower(): [key for key, _, _ in zones] for name, zones in GROUPS.items()}
 DEFAULT_ON = {"kitchen": 60, "bed": 45}
 LAST_ON = {}
@@ -54,43 +69,195 @@ def _decode(frame):
 
 
 @contextmanager
-def _bus():
+def _bus(timestamps=False):
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
         bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER,
                        DIMMER_FILTER)
+        if timestamps:
+            bus.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS_NEW, 1)
         bus.bind((LIGHT_INTERFACE,))
         yield bus
 
 
-def _read_levels(bus, targets, expected=None, seconds=3.5):
+def _received(bus):
+    frame, ancillary, _, _ = bus.recvmsg(FRAME.size, socket.CMSG_SPACE(TIMESPEC.size))
+    for level, kind, data in ancillary:
+        if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS_NEW and len(data) == TIMESPEC.size:
+            sec, ns = TIMESPEC.unpack(data)
+            return frame, sec * 1_000_000_000 + ns
+    return frame, 0
+
+
+def _remember(key, value):
+    if value > 0:
+        with MEMORY_LOCK:
+            LAST_ON[key] = max(1, int(value + 0.5))
+
+
+def _read_levels(bus, targets, expected=None, seconds=3.5, after=None, report=None):
+    """Sample a diagnostic socket or collect independent post-command reports."""
     levels = {}
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
         bus.settimeout(remaining)
         try:
-            frame = _decode(bus.recv(FRAME.size))
+            if after is None:
+                frame, stamp = bus.recv(FRAME.size), 0
+            else:
+                frame, stamp = _received(bus)
         except socket.timeout:
             break
-        if frame is None or frame[0] not in targets:
+        result = _decode(frame)
+        if result is None or result[0] not in targets:
             continue
-        key, value = frame
+        key, value = result
+        if after is not None and stamp < after[key]:
+            continue
         levels[key] = value
-        if value > 0:
-            with MEMORY_LOCK:
-                LAST_ON[key] = max(1, int(value + 0.5))
+        if report is None:
+            _remember(key, value)
+        else:
+            report(key, value, stamp)
         if all(key in levels and (expected is None or levels[key] == expected) for key in targets):
             break
     return levels
 
 
-def lights_state():
-    if not (Path("/sys/class/net") / LIGHT_INTERFACE).exists():
-        return {}, "The Pi cannot see the house lighting interface."
+def _interface_index():
+    port = Path("/sys/class/net") / LIGHT_INTERFACE
     try:
-        with _bus() as bus:
-            levels = _read_levels(bus, ZONES)
-    except (OSError, AttributeError):
-        return {}, "The house lighting interface is unavailable."
+        if int((port / "flags").read_text(), 16) & 1:
+            return int((port / "ifindex").read_text())
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _can_request_levels(index):
+    if LIGHT_INTERFACE != "ggvcoach0" or not index or index != _interface_index():
+        return False
+    port = Path("/sys/bus/spi/devices/spi1.1")
+    try:
+        link = Path("/sys/class/net") / LIGHT_INTERFACE / "device"
+        if (link.resolve(strict=True) != port.resolve(strict=True) or
+                (port / "driver").resolve(strict=True).name != "mcp251x"):
+            return False
+        result = subprocess.run(["/usr/bin/ip", "-json", "-details", "link", "show",
+                                 "dev", LIGHT_INTERFACE], check=True, capture_output=True,
+                                timeout=0.5)
+        device, = json.loads(result.stdout)
+        info = device["linkinfo"]["info_data"]
+        return (device["ifindex"] == index and device["linkinfo"]["info_kind"] == "can" and
+                "UP" in device["flags"] and info["state"] == "ERROR-ACTIVE" and
+                info["bittiming"]["bitrate"] == 250000 and not info.get("ctrlmode"))
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+class ReportMonitor:
+    """Keep only hardware reports from the currently bound interface."""
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.epoch = 0
+        self.index = None
+        self.entries = {}
+        self.stamps = {}
+        self.last_report = 0.0
+        self.warm_until = 0.0
+
+    def _reset(self, index):
+        self.epoch += 1
+        self.index = index
+        self.entries.clear()
+        self.stamps.clear()
+        self.last_report = 0.0
+        self.lock.notify_all()
+
+    def _record(self, result, stamp):
+        age = max(0.0, (time.time_ns() - stamp) / 1e9)
+        received = time.monotonic() - age
+        self.last_report = max(self.last_report, received)
+        if result:
+            key, value = result
+            if stamp <= self.stamps.get(key, 0):
+                return
+            self.stamps[key] = stamp
+            self.entries[key] = value, received
+            _remember(key, value)
+        self.lock.notify_all()
+
+    def confirmed(self, index, key, value, stamp):
+        # The confirmation socket can receive first. An immediate panel GET must
+        # see that reply, and a slower socket must never rewind a newer report.
+        with self.lock:
+            if index == self.index:
+                self._record((key, value), stamp)
+
+    def _receive(self, index, epoch):
+        try:
+            with _bus(timestamps=True) as bus:
+                bus.settimeout(1.0)
+                next_query = 0.0
+                while True:
+                    with self.lock:
+                        if self.epoch != epoch:
+                            break
+                    if time.monotonic() >= next_query:
+                        next_query = time.monotonic() + QUERY_INTERVAL
+                        if _can_request_levels(index):
+                            # Off zones may go quiet. This requests their measured
+                            # levels without switching or setting any output.
+                            _send(bus, REQUEST_LEVELS)
+                    try:
+                        frame, stamp = _received(bus)
+                    except socket.timeout:
+                        if _interface_index() != index:
+                            break
+                        continue
+                    if not stamp or len(frame) != FRAME.size:
+                        continue
+                    ident, size, _ = FRAME.unpack(frame)
+                    if ident != DIMMER_STATUS or size != 8:
+                        continue
+                    with self.lock:
+                        if self.epoch != epoch:
+                            break
+                        self._record(_decode(frame), stamp)
+        except (AttributeError, OSError):
+            pass
+        finally:
+            with self.lock:
+                if self.epoch == epoch:
+                    self._reset(None)
+
+    def levels(self, index, warm=False):
+        with self.lock:
+            if index != self.index:
+                self._reset(index)
+                if index is not None:
+                    self.warm_until = time.monotonic() + 2.3
+                    threading.Thread(target=self._receive, args=(index, self.epoch),
+                                     daemon=True, name="firefly-light-reports").start()
+            if index is None:
+                return {}
+            if warm:
+                self.lock.wait_for(lambda: self.index != index or len(self.entries) == len(ZONES),
+                                   timeout=max(0.0, self.warm_until - time.monotonic()))
+            now = time.monotonic()
+            if self.index != index or now - self.last_report > FRESH_SECONDS:
+                return {}
+            return {key: value for key, (value, seen) in self.entries.items()
+                    if now - seen <= (OFF_SECONDS if value == 0 else FRESH_SECONDS)}
+
+
+REPORTS = ReportMonitor()
+
+
+def lights_state():
+    index = _interface_index()
+    levels = REPORTS.levels(index, warm=True)
+    if index is None:
+        return {}, "The Pi cannot see the house lighting interface."
     return levels, "" if levels else "Waiting for a live reading from the house lighting controller."
 
 
@@ -166,55 +333,105 @@ def _send(bus, frame):
         raise OSError("Incomplete light controller write")
 
 
-def _change(targets, label, level):
-    if not (Path("/sys/class/net") / LIGHT_INTERFACE).exists():
+def _claim(bus, index):
+    global LAST_CLAIM
+    with CLAIM_LOCK:
+        previous_index, when = LAST_CLAIM
+        if index != previous_index or time.monotonic() - when > 10:
+            _send(bus, ADDRESS_CLAIM)
+            LAST_CLAIM = index, time.monotonic()
+
+
+def _write_level(sender, key, level):
+    data = bytes((ZONE_INSTANCES[key], 0xFF, level * 2,
+                  6 if level == 0 else 0, 0xFF, 0, 0xFF, 0xFF))
+    _send(sender, FRAME.pack(DIMMER_COMMAND, 8, data))
+
+
+def _change(targets, label, level, preview):
+    index = _interface_index()
+    actual = REPORTS.levels(index, warm=True)
+    if index is None:
         return 503, {"message": "The Pi cannot see the house lighting interface."}
-    sent = []
+    if any(key not in actual for key in targets):
+        return 503, {"message": f"Waiting for a live reading from {label}."}
+    # A preview can be in flight on the coach even when the last report still
+    # matches a new target. Always send and independently verify its final value.
+    changes = [key for key in targets if preview or actual[key] != level or key in PREVIEWS]
+    if not changes:
+        return 200, {"message": f"{label} already at {level}%.",
+                     "levels": {key: actual[key] for key in targets}}
+    sent_at = {}
     confirmed = {}
     try:
         with _bus() as sender:
-            actual = _read_levels(sender, targets)
-            if any(key not in actual for key in targets):
-                return 503, {"message": f"Waiting for a live reading from {label}."}
-            changes = [key for key in targets if actual[key] != level]
-            if not changes:
-                return 200, {"message": f"{label} already at {level}%."}
-            # Open the receiving socket first to capture one-shot replies from fast dimmers.
-            with _bus() as observer:
-                sender.settimeout(0.5)
-                _send(sender, ADDRESS_CLAIM)
+            sender.settimeout(0.25)
+            if _interface_index() != index:
+                return 503, {"message": "The house lighting interface changed. Recheck its connection."}
+            _claim(sender, index)
+            if preview:
+                key, = changes
+                _write_level(sender, key, level)
+                PREVIEWS[key] = level
+                return 202, {"message": f"Sent {level}% to {label}."}
+            with _bus(timestamps=True) as observer:
                 try:
                     for key in changes:
-                        data = bytes((ZONE_INSTANCES[key], 0xFF, level * 2,
-                                      6 if level == 0 else 0, 0xFF, 0, 0xFF, 0xFF))
-                        _send(sender, FRAME.pack(DIMMER_COMMAND, 8, data))
-                        sent.append(key)
+                        stamp = time.time_ns()
+                        _write_level(sender, key, level)
+                        sent_at[key] = stamp
+                    if _can_request_levels(index):
+                        _send(sender, REQUEST_LEVELS)
                 finally:
-                    if sent:
-                        confirmed = _read_levels(observer, sent, expected=level, seconds=3)
+                    if sent_at:
+                        def report(key, value, stamp):
+                            REPORTS.confirmed(index, key, value, stamp)
+                        confirmed = _read_levels(observer, sent_at, expected=level,
+                                                 seconds=3, after=sent_at, report=report)
     except (AttributeError, OSError):
-        if not sent:
+        if not sent_at:
             return 503, {"message": "The lighting controller is unavailable. Recheck its connection."}
-    missing = [ZONES[key] for key in changes if key not in sent or confirmed.get(key) != level]
+    missing = []
+    for key in changes:
+        if confirmed.get(key) == level:
+            PREVIEWS.pop(key, None)
+        else:
+            # Force a real send on the next attempt even if the cache still
+            # shows an earlier value for this zone.
+            PREVIEWS[key] = level
+            missing.append(ZONES[key])
     if missing:
         return 504, {"message": f"Could not confirm {level}% for {', '.join(missing)}. Recheck the lights."}
-    return 200, {"message": f"{label} confirmed at {level}%."}
+    return 200, {"message": f"{label} confirmed at {level}%.",
+                 "levels": {key: level for key in targets}}
 
 
-def set_light(zone, level):
+def _request(zone, level, *, preview):
     if LIGHT_INTERFACE == LISTEN_ONLY_INTERFACE:
         return 403, {"message": "The lighting connection is in listen-only mode."}
     if not isinstance(zone, str) or type(level) is not int or not 0 <= level <= 100:
         return 400, {"message": "Choose a listed light and a whole-number brightness from 0 to 100."}
-    if zone in ZONES:
+    if zone in ZONES and (not preview or level > 0):
         label, targets = ZONES[zone], [zone]
-    elif zone in GROUP_TARGETS and level in (0, 80):
+    elif not preview and zone in GROUP_TARGETS and level in (0, 80):
         label, targets = zone.title() + " lights", GROUP_TARGETS[zone]
     else:
         return 400, {"message": "Choose a listed light or group."}
-    if not WRITE_LOCK.acquire(blocking=False):
-        return 409, {"message": "Another light change is in progress."}
-    try:
-        return _change(targets, label, level)
-    finally:
-        WRITE_LOCK.release()
+    # Different zones can move concurrently. For an overlapping request, let
+    # a final value follow the previous readback instead of losing the release.
+    deadline = time.monotonic() + (0.15 if preview else 3.5)
+    with ExitStack() as held:
+        for key in sorted(targets):
+            lock = ZONE_LOCKS[key]
+            if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                return 409, {"message": "Another change to this light is in progress."}
+            held.callback(lock.release)
+        return _change(targets, label, level, preview)
+
+
+def set_light(zone, level):
+    return _request(zone, level, preview=False)
+
+
+def preview_light(zone, level):
+    return _request(zone, level, preview=True)

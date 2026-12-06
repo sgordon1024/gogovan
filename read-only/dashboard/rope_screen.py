@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 # Original controller palette from rope-light.py. Hardware stores colors in blue/red/green order.
@@ -31,9 +33,15 @@ COLORS = {
     "white": ("#ffffff", (255, 255, 255)),
 }
 CHARACTERISTIC = "0000ffd9-0000-1000-8000-00805f9b34fb"
+STATUS_CHARACTERISTIC = "0000ffd4-0000-1000-8000-00805f9b34fb"
+STATUS_QUERY = bytes.fromhex("ef0177")
 POWER_ON = bytes.fromhex("cc2333")
 POWER_OFF = bytes.fromhex("cc2433")
 COMMAND_LOCK = threading.Lock()
+PIPE_LOCK = threading.Lock()
+WORKER = None
+LAST_WARM = float("-inf")
+LINK_IDLE_SECONDS = 30
 
 
 def _configuration():
@@ -61,13 +69,14 @@ def _state_path():
 
 
 def _selection(address):
-    default = {"power": "unknown", "color": "white", "brightness": 100}
+    default = {"power": "unknown", "color": "white", "brightness": 100, "verified": False}
     try:
         record = json.loads(_state_path().read_text())
         if (record["address"] == address and record["power"] in ("unknown", "on", "off")
                 and record["color"] in COLORS and type(record["brightness"]) is int
                 and 1 <= record["brightness"] <= 100):
-            return {key: record[key] for key in default}
+            return {"power": record["power"], "color": record["color"],
+                    "brightness": record["brightness"], "verified": record.get("verified") is True}
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return default
@@ -101,42 +110,197 @@ def _frames(operation, color, brightness):
     raise ValueError("Invalid light operation")
 
 
-async def _transmit(address, frames, scanner, client_class):
-    device = await scanner.find_device_by_address(address, timeout=5)
-    if device is None:
-        return 2
-    async with client_class(device, timeout=6) as client:
-        characteristic = client.services.get_characteristic(CHARACTERISTIC)
-        if characteristic is None or "write" not in characteristic.properties:
+class StripConnection:
+    """Reuse the BLE connection and discovered characteristic for a burst of gestures."""
+
+    def __init__(self, address, scanner, client_class):
+        self.address = address
+        self.scanner = scanner
+        self.client_class = client_class
+        self.client = None
+        self.control = None
+        self.pending_status = None
+        self.last_status = None
+        self.status_time = 0
+
+    def _notify(self, _, data):
+        if (self.pending_status is not None and not self.pending_status.done()
+                and len(data) == 12 and data[0] == 0x66 and data[11] == 0x99
+                and data[2] in (0x23, 0x24)):
+            self.pending_status.set_result(bytes(data))
+
+    async def _query(self):
+        self.pending_status = asyncio.get_running_loop().create_future()
+        try:
+            await self.client.write_gatt_char(self.control, STATUS_QUERY, response=True)
+            reply = await asyncio.wait_for(self.pending_status, 0.75)
+            self.last_status, self.status_time = reply, time.monotonic()
+            return reply
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self.pending_status = None
+
+    async def close(self):
+        client, self.client, self.control = self.client, None, None
+        self.last_status = None
+        if client is not None:
+            try:
+                await asyncio.wait_for(client.disconnect(), 2)
+            except Exception:
+                pass
+
+    async def connect(self):
+        if self.client and self.client.is_connected and self.control is not None:
+            return 0
+        await self.close()
+        device = await self.scanner.find_device_by_address(self.address, timeout=3)
+        if device is None:
+            return 2
+        self.client = self.client_class(device, timeout=5)
+        await self.client.connect()
+        self.control = self.client.services.get_characteristic(CHARACTERISTIC)
+        status = self.client.services.get_characteristic(STATUS_CHARACTERISTIC)
+        if (self.control is None or "write" not in self.control.properties
+                or status is None or "notify" not in status.properties):
+            await self.close()
             return 3
+        await self.client.start_notify(status, self._notify)
+        return 0
+
+    async def apply(self, frames):
+        code = await self.connect()
+        if code:
+            return code
+        if not frames:
+            return 0
+        target = frames[-1]
+        if target == POWER_OFF:
+            expected_power, expected_channels = 0x24, None
+        else:
+            # The strip sends its channel bytes back in a different order
+            # from its command. Verified against two distinct solid colors.
+            expected_power = 0x23
+            expected_channels = bytes((target[1], target[3], target[2], target[4]))
+            if self.last_status is None or time.monotonic() - self.status_time > 3:
+                if await self._query() is None:
+                    return 6
+            frames = (target,) if self.last_status[2] == 0x23 else (POWER_ON, target)
         for frame in frames:
-            await client.write_gatt_char(characteristic, frame, response=True)
-    return 0
+            await self.client.write_gatt_char(self.control, frame, response=True)
+            if frame == POWER_ON:
+                # The original strip's power-on sequence settles before color.
+                await asyncio.sleep(0.15)
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(0.08)
+            reply = await self._query()
+            if (reply is not None and reply[2] == expected_power
+                    and (expected_channels is None or reply[6:10] == expected_channels)):
+                return 0
+        return 5 if reply is not None else 6
 
 
-def _worker(operation, color, brightness):
+async def _worker():
     from bleak import BleakClient, BleakScanner
 
     config = _configuration()
     if not config:
-        return 4
-    frames = _frames(operation, color, brightness)
-    return asyncio.run(asyncio.wait_for(_transmit(config[0], frames, BleakScanner, BleakClient), timeout=15))
+        return
+    radio = StripConnection(config[0], BleakScanner, BleakClient)
+    reader = asyncio.StreamReader()
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+    try:
+        while True:
+            try:
+                timeout = LINK_IDLE_SECONDS if radio.client is not None else None
+                line = await asyncio.wait_for(reader.readline(), timeout)
+            except asyncio.TimeoutError:
+                await radio.close()
+                continue
+            if not line:
+                return
+            request = json.loads(line)
+            # A warmup only establishes the link. It has no reply on the pipe.
+            frames = () if request is None else _frames(*request)
+            try:
+                code = await asyncio.wait_for(radio.apply(frames), 9)
+            except Exception:
+                # A partial write may already be visible. Never replay an uncertain command.
+                await radio.close()
+                code = 4
+            if request is not None:
+                print(code, flush=True)
+    finally:
+        transport.close()
+        await radio.close()
+
+
+def _get_worker(runtime):
+    global WORKER
+    if WORKER is None or WORKER.poll() is not None:
+        if WORKER:
+            _discard_worker()
+        WORKER = subprocess.Popen(
+            [runtime, str(Path(__file__).resolve()), "--worker"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            bufsize=0)
+    return WORKER
+
+
+def _discard_worker():
+    global WORKER
+    if WORKER is None:
+        return
+    worker, WORKER = WORKER, None
+    worker.stdin.close()
+    worker.stdout.close()
+    if worker.poll() is None:
+        worker.terminate()
+        try:
+            worker.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+
+
+def _warm(runtime):
+    """Start a Bluetooth session on owner page load without delaying rendering."""
+    global LAST_WARM
+    if not Path(runtime).is_file() or not PIPE_LOCK.acquire(blocking=False):
+        return
+    try:
+        now = time.monotonic()
+        if now - LAST_WARM >= 15:
+            _get_worker(runtime).stdin.write(b"null\n")
+            LAST_WARM = now
+    except (ValueError, OSError):
+        _discard_worker()
+    finally:
+        PIPE_LOCK.release()
 
 
 def _send(runtime, operation, color, brightness):
-    try:
-        result = subprocess.run([runtime, str(Path(__file__).resolve()), "--apply",
-                                 operation, color, str(brightness)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=18, check=False)
-        return result.returncode
-    except (OSError, subprocess.SubprocessError):
+    with PIPE_LOCK:
+        try:
+            worker = _get_worker(runtime)
+            worker.stdin.write((json.dumps([operation, color, brightness]) + "\n").encode())
+            # A first tap may arrive during a bounded warmup. Later taps reuse
+            # the same characteristic and await only the actual write response.
+            ready, _, _ = select.select([worker.stdout], [], [], 22)
+            if ready:
+                reply = worker.stdout.readline(8)
+                if reply in (b"0\n", b"2\n", b"3\n", b"4\n", b"5\n", b"6\n"):
+                    return int(reply)
+        except (ValueError, OSError):
+            pass
+        _discard_worker()
         return 4
 
 
 def set_rope(action, value):
-    """Handle one explicit owner selection. The strip has no confirmed state readback."""
+    """Apply an owner selection and verify the controller reports the requested output."""
     if not isinstance(value, str) or not (
         (action == "power" and value in ("on", "off")) or
         (action == "color" and value in COLORS) or
@@ -159,26 +323,26 @@ def set_rope(action, value):
             operation = "on"
         else:
             state["brightness"] = int(value)
-            if state["power"] in ("unknown", "off"):
-                try:
-                    _save(address, state)
-                except OSError:
-                    return 503, {"message": "The new brightness could not be saved."}
-                return 200, {"message": f"Saved {value}% for your next color or On."}
-            operation = "brightness"
+            operation = "brightness" if state["power"] == "on" else "on"
+            state["power"] = "on"
         code = _send(runtime, operation, state["color"], state["brightness"])
         if code == 2:
             return 503, {"message": "The Bluetooth strip did not appear nearby. Check its power and try again."}
         if code == 3:
             return 503, {"message": "The Bluetooth strip did not offer its expected lighting control."}
+        if code == 5:
+            return 502, {"message": "The strip reported a different setting. Check the light and try again."}
+        if code == 6:
+            return 504, {"message": "The strip did not report its setting. Check the light before trying again."}
         if code:
             return 503, {"message": "The strip did not acknowledge the complete request. Check the light before trying again."}
         setting = "Off" if state["power"] == "off" else f'{state["color"].title()} at {state["brightness"]}%'
+        state["verified"] = True
         try:
             _save(address, state)
         except OSError:
-            return 200, {"message": f"Strip accepted {setting}. The app could not save this selection."}
-        return 200, {"message": f"Strip accepted {setting}."}
+            return 200, {**state, "verified": True, "message": f"Strip confirmed {setting}. The app could not save this selection."}
+        return 200, {**state, "verified": True, "message": f"Strip confirmed {setting}."}
     finally:
         COMMAND_LOCK.release()
 
@@ -187,17 +351,22 @@ def rope_html(can_control=False):
     config = _configuration()
     ready = config is not None and _has_adapter()
     state = _selection(config[0]) if config else {"power": "unknown", "color": "white", "brightness": 100}
+    if ready and can_control:
+        _warm(config[1])
     disabled = "" if ready and can_control else " disabled"
     if not ready:
         message = "The Bluetooth connection is unavailable."
     elif not can_control:
         message = "Open the private owner dashboard to change the rope light."
     elif state["power"] == "unknown":
-        message = f'The strip does not report its light level. Next color or On uses {state["brightness"]}%.'
-    elif state["power"] == "off":
-        message = f'Last power request: Off. Next On uses {state["color"].title()} at {state["brightness"]}%.'
+        message = "Choose a color or brightness to turn on the strip."
     else:
-        message = f'Last requested: {state["color"].title()} at {state["brightness"]}%.'
+        label = "Last confirmed" if state["verified"] else "Last requested"
+        setting = f'{state["color"].title()} at {state["brightness"]}%'
+        if state["power"] == "off":
+            message = f"{label}: Off. Next On uses {setting}."
+        else:
+            message = f"{label}: {setting}."
     action = '<form method="post" action="/controls/rope"'
     hidden = '<input type="hidden" name="action" value="{}">'
     buttons = []
@@ -220,10 +389,6 @@ def rope_html(can_control=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5 or sys.argv[1] != "--apply":
+    if sys.argv[1:] != ["--worker"]:
         raise SystemExit(4)
-    try:
-        code = _worker(sys.argv[2], sys.argv[3], int(sys.argv[4]))
-    except Exception:
-        code = 4
-    raise SystemExit(code)
+    asyncio.run(_worker())

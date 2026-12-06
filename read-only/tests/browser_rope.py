@@ -43,7 +43,7 @@ def check():
         status = panel.get_by_role("status")
         for index, color in enumerate(rope_screen.COLORS, 1):
             panel.locator(f"button[value='{color}']").tap()
-            expect(status).to_contain_text(f"Strip accepted {color.title()}")
+            expect(status).to_contain_text(f"Strip confirmed {color.title()}")
             assert writer.call_count == index
             assert writer.call_args.args[2] == color
         slider = panel.locator("input[type=range]")
@@ -51,9 +51,37 @@ def check():
         slider.press("Home")
         expect(status).to_contain_text("1%")
         assert writer.call_args.args == ("/fixture/python", "brightness", "white", 1)
-        for label, ack in (("Off", "Off"), ("On", "White at 1%")):
+        expect(panel).not_to_have_attribute("aria-busy", "true")
+        count = writer.call_count
+        bounds = slider.bounding_box()
+        y = bounds["y"] + bounds["height"] / 2
+        page.mouse.move(bounds["x"] + 8, y)
+        page.mouse.down()
+        page.mouse.move(bounds["x"] + bounds["width"] * 0.5, y, steps=8)
+        page.wait_for_timeout(220)
+        assert writer.call_count > count, "Brightness must reach the strip before release"
+        assert writer.call_args.args[1:3] == ("brightness", "white")
+        assert 35 <= writer.call_args.args[3] <= 65
+        page.mouse.move(bounds["x"] + bounds["width"] * 0.72, y, steps=10)
+        final_level = int(slider.input_value())
+        page.wait_for_timeout(250)
+        acknowledged = writer.call_count
+        assert writer.call_args.args[3] == final_level
+        page.mouse.up()
+        expect(panel).not_to_have_attribute("aria-busy", "true")
+        assert writer.call_count == acknowledged, "Release must not replay an acknowledged brightness"
+        assert writer.call_count - count < 18
+        for label, ack in (("Off", "Off"), ("On", f"White at {final_level}%")):
             panel.get_by_role("button", name=label, exact=True).tap()
-            expect(status).to_contain_text("Strip accepted " + ack)
+            expect(status).to_contain_text("Strip confirmed " + ack)
+        # Rapid selections can arrive before the first write has a receipt.
+        panel.evaluate("""el => {
+          for (const color of ["red", "yellow", "teal"]) el.querySelector('button[value="'+color+'"]').click();
+        }""")
+        expect(status).to_contain_text(f"Strip confirmed Teal at {final_level}%")
+        expect(panel).not_to_have_attribute("aria-busy", "true")
+        assert writer.call_args.args[2:4] == ("teal", final_level)
+        assert panel.get_by_role("button", name="Teal").get_attribute("aria-pressed") == "true"
         writer.return_value = 2
         panel.locator("button[value='amber']").tap()
         expect(status).to_contain_text("did not appear nearby")

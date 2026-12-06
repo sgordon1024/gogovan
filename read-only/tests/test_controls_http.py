@@ -1,5 +1,6 @@
 """Exercise the authenticated controls through the two HTTP servers, without hardware."""
 
+import json
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -98,6 +99,37 @@ class ControlAccessTest(unittest.TestCase):
             light.assert_not_called()
             network.assert_not_called()
             rope.assert_not_called()
+
+    def test_preview_uses_owner_origin_and_distinct_confirmation(self):
+        endpoint = self.url + "/controls/light"
+        headers = {"Tailscale-User-Login": self.owner, "Origin": self.origin,
+                   "Accept": "application/json"}
+        with patch.object(server, "preview_light", return_value=(202, {"message": "Sent"})) as preview, \
+             patch.object(server, "set_light", return_value=(200, {"message": "Confirmed"})) as final:
+            data = b"zone=kitchen&level=33&phase=preview"
+            self.assertEqual(self.fetch(endpoint, data)[0], 403)
+            self.assertEqual(self.fetch(endpoint, data, **{**headers, "Origin": "https://invalid.test"})[0], 403)
+            status, body = self.fetch(endpoint, data, **headers)
+            self.assertEqual((status, json.loads(body)), (202, {"message": "Sent"}))
+            status, body = self.fetch(endpoint, b"zone=kitchen&level=33", **headers)
+            self.assertEqual((status, json.loads(body)), (200, {"message": "Confirmed"}))
+            self.assertEqual(self.fetch(endpoint, b"zone=kitchen&level=33&phase=no", **headers)[0], 400)
+            preview.assert_called_once_with("kitchen", 33)
+            final.assert_called_once_with("kitchen", 33)
+
+    def test_panel_refresh_is_independent_and_retains_owner_scope(self):
+        marker = b'aria-label="Kitchen brightness"'
+        with patch("lights_screen.lights_state", return_value=({"kitchen": 33}, "")) as levels:
+            _, lighting = self.fetch(self.url + "/controls/panel/lights", **{"Tailscale-User-Login": self.owner})
+            self.assertIn(marker, lighting)
+            self.assertNotIn(b'id="rope-lights"', lighting)
+            _, viewer = self.fetch(self.url + "/controls/panel/lights")
+            self.assertNotIn(marker, viewer)
+            levels.reset_mock()
+            status, rope = self.fetch(self.url + "/controls/panel/rope")
+            self.assertEqual(status, 200)
+            self.assertIn(b'id="rope-lights"', rope)
+            levels.assert_not_called()
 
     def test_owner_forms_dispatch_and_show_backend_outcome(self):
         headers = {"Tailscale-User-Login": self.owner, "Origin": self.origin}

@@ -1,8 +1,10 @@
 """Exercise Firefly control and readback using in-memory CAN frames only."""
 
+import queue
 import socket
 import struct
 import sys
+import time
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -23,6 +25,15 @@ class FakeBus:
             raise socket.timeout
         return frame
 
+    def recvmsg(self, size, ancillary_size):
+        frame = self.recv(size)
+        stamp = time.time_ns()
+        if isinstance(frame, tuple):
+            frame, stamp = frame
+        ancillary = [(socket.SOL_SOCKET, lights.SO_TIMESTAMPNS_NEW,
+                      lights.TIMESPEC.pack(*divmod(stamp, 1_000_000_000)))]
+        return frame, ancillary, 0, None
+
     def send(self, frame):
         self.sent.append(frame)
         return len(frame)
@@ -36,11 +47,22 @@ def status(instance, raw_level, identifier=0x99FEDA9B, length=8):
 
 
 class LightsTest(unittest.TestCase):
-    def command(self, zone, level, *buses):
-        with patch.object(Path, "exists", return_value=True), patch.object(
+    def setUp(self):
+        self.claim = patch.object(lights, "LAST_CLAIM", (None, 0))
+        self.claim.start()
+        self.addCleanup(self.claim.stop)
+        self.pending = patch.dict(lights.PREVIEWS, clear=True)
+        self.pending.start()
+        self.addCleanup(self.pending.stop)
+
+    def command(self, zone, level, *buses, preview=False):
+        actual = lights._read_levels(buses[0], lights.ZONES) if buses else {}
+        with patch.object(lights, "_interface_index", return_value=1), patch.object(
+            lights.REPORTS, "levels", return_value=actual
+        ), patch.object(lights, "_can_request_levels", return_value=False), patch.object(
             lights, "_bus", side_effect=[nullcontext(bus) for bus in buses]
         ):
-            return lights.set_light(zone, level)
+            return (lights.preview_light if preview else lights.set_light)(zone, level)
 
     def test_socket_uses_the_extended_data_frame_receive_list(self):
         identifier, mask = struct.unpack("=II", lights.DIMMER_FILTER)
@@ -57,7 +79,7 @@ class LightsTest(unittest.TestCase):
             self.assertIsNone(lights._decode(frame))
 
     def test_unavailable_and_unobserved_do_not_write(self):
-        with patch.object(Path, "exists", return_value=False), patch.object(lights, "_bus") as bus:
+        with patch.object(lights, "_interface_index", return_value=None), patch.object(lights, "_bus") as bus:
             self.assertEqual(lights.set_light("awning", 80)[0], 503)
             page = lights.lights_html(True)
             self.assertEqual(page.count(">Unknown<"), 8)
@@ -75,6 +97,7 @@ class LightsTest(unittest.TestCase):
                     "bunk": 0x22, "bench": 0x23, "awning": 0x15, "step": 0x17}
         for zone, instance in fixtures.items():
             with self.subTest(zone=zone):
+                lights.LAST_CLAIM = None, 0
                 sender = FakeBus(status(instance, 0))
                 reader = FakeBus(status(instance, 8), status(instance, 84))
                 self.assertEqual(self.command(zone, 42, sender, reader)[0], 200)
@@ -100,8 +123,10 @@ class LightsTest(unittest.TestCase):
         for zone, value in (("pump", 99), ("awning-extend", 100), ("bed", 101),
                             ("bed", -1), ("bed", True), ("bed", "40"), ([], 25)):
             self.assertEqual(self.command(zone, value)[0], 400)
-        with lights.WRITE_LOCK:
-            self.assertEqual(self.command("bed", 20)[0], 409)
+        with lights.ZONE_LOCKS["bed"]:
+            self.assertEqual(self.command("bed", 20, preview=True)[0], 409)
+            # Another zone can still move during a held/reconciling gesture.
+            self.assertEqual(self.command("kitchen", 20, FakeBus(status(0x16, 20)), preview=True)[0], 202)
 
     def test_can_control_gates_only_live_zones(self):
         with patch.object(lights, "lights_state", return_value=({"kitchen": 20}, "")):
@@ -157,6 +182,96 @@ class LightsTest(unittest.TestCase):
         self.assertIn('value="34" class="zone-toggle" aria-label="Step power"', page)
         self.assertIn('aria-label="Exterior lights" aria-checked="false"', page)
         self.assertNotIn('aria-label="Interior lights"', page)
+
+    def test_live_input_returns_before_confirmation_and_final_reconciles(self):
+        preview = FakeBus(status(0x16, 8))
+        status_code, result = self.command("kitchen", 82, preview, preview=True)
+        self.assertEqual(status_code, 202)
+        self.assertNotIn("confirmed", result["message"])
+        self.assertEqual(len(preview.sent), 2)
+        # The cache now matches the requested value but the final write must
+        # still obtain independent confirmation after the most recent dispatch.
+        final = FakeBus(status(0x16, 164))
+        reader = FakeBus((status(0x16, 164), 1), status(0x16, 164))
+        code, result = self.command("kitchen", 82, final, reader)
+        self.assertEqual(code, 200)
+        self.assertEqual(result["levels"], {"kitchen": 82})
+        self.assertEqual(len(final.sent), 1)  # address already claimed
+        self.assertNotIn("kitchen", lights.PREVIEWS)
+
+    def test_precommand_frame_never_confirms_a_new_write(self):
+        sender = FakeBus(status(0x16, 84))
+        code, result = self.command("kitchen", 71, sender, FakeBus((status(0x16, 142), 1)))
+        self.assertEqual(code, 504)
+        self.assertNotIn("levels", result)
+        self.assertIn("kitchen", lights.PREVIEWS)
+
+    def test_only_known_individual_brightness_can_preview(self):
+        for zone, level in (("interior", 80), ("step", 0), ("extend", 20)):
+            self.assertEqual(self.command(zone, level, preview=True)[0], 400)
+        empty = FakeBus()
+        self.assertEqual(self.command("step", 44, empty, preview=True)[0], 503)
+        self.assertFalse(empty.sent)
+        with patch.object(lights, "LIGHT_INTERFACE", "ggvlisten0"):
+            self.assertEqual(lights.preview_light("step", 44)[0], 403)
+
+    def test_listener_initial_poll_populates_all_zones_then_get_uses_cache(self):
+        frames = queue.Queue()
+        class Receiver(FakeBus):
+            def send(self, packet):
+                self.assert_query(packet)
+                for instance in lights.INSTANCES:
+                    frames.put(status(instance, 0))
+                return super().send(packet)
+
+            def recv(self, size):
+                try:
+                    return frames.get(timeout=0.05)
+                except queue.Empty as exc:
+                    raise socket.timeout from exc
+
+        receiver = Receiver()
+        receiver.assert_query = lambda frame: self.assertEqual(frame, lights.REQUEST_LEVELS)
+        cache = lights.ReportMonitor()
+        with patch.object(lights, "_bus", return_value=nullcontext(receiver)), patch.object(
+            lights, "_interface_index", return_value=19
+        ), patch.object(lights, "_can_request_levels", return_value=True):
+            try:
+                initial = cache.levels(19, warm=True)
+                self.assertEqual(initial, {key: 0 for key in lights.ZONES})
+                self.assertEqual(cache.levels(19), initial)
+                self.assertEqual(receiver.sent, [lights.REQUEST_LEVELS])
+            finally:
+                cache.levels(None)
+                frames.put(b"")
+
+    def test_cache_ages_per_zone_and_never_trusts_a_lost_interface(self):
+        cache = lights.ReportMonitor()
+        cache.index = 1
+        cache.entries.update(kitchen=(0, 60), ceiling=(40, 96), bed=(3, 80), step=(0, 20))
+        cache.last_report = 98
+        with patch.object(time, "monotonic", return_value=100):
+            self.assertEqual(cache.levels(1), {"kitchen": 0, "ceiling": 40})
+            cache.last_report = 80
+            self.assertFalse(cache.levels(1))
+            self.assertFalse(cache.levels(None))
+            self.assertFalse(cache.entries)
+
+    def test_confirmations_are_visible_immediately_and_cannot_rewind_newer_reports(self):
+        cache = lights.ReportMonitor()
+        cache.index = 18
+        stamp = time.time_ns()
+        cache.confirmed(18, "kitchen", 49, stamp)
+        cache.confirmed(18, "kitchen", 4, stamp - 1000000)
+        cache.confirmed(12, "kitchen", 3, stamp + 500)
+        self.assertEqual(cache.levels(18), {"kitchen": 49})
+
+    def test_status_poll_never_targets_a_listen_only_or_unverified_bus(self):
+        for interface in ("ggvlisten0", "can1", "vcan0"):
+            with patch.object(lights, "LIGHT_INTERFACE", interface):
+                self.assertFalse(lights._can_request_levels(1))
+        ident, length, data = lights.FRAME.unpack(lights.REQUEST_LEVELS)
+        self.assertEqual((ident, length, data), (0x98EA9B44, 8, bytes.fromhex("dafe01ffffffffff")))
 
     def test_partial_group_write_does_not_claim_all_lights_changed(self):
         class InterruptingBus(FakeBus):

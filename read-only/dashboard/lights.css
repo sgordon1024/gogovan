@@ -36,3 +36,6 @@
 .lights-card .zone-inventory > summary { display: list-item; min-height: 44px; padding: 10px 0; cursor: pointer; color: var(--text); font-size: 15px; }
 .lights-card .zone-dimmer { position: relative; }
 .lights-card .zone-preview { position: absolute; left: 50%; bottom: 87%; transform: translateX(-50%); padding: 2px 6px; border-radius: 5px; background: var(--surface2); color: var(--text); pointer-events: none; font-size: 12px; }
+
+[data-controls-panel] .zone-range { touch-action: none; }
+.rope-level .zone-range { min-height: 44px; margin: 0; }

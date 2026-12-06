@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 CAMERA_PAGES = {"/camera", "/camera.css", "/camera.js"}
-PAGES = CAMERA_PAGES | {"/", "/internet", "/controls", "/logo.png", "/app-icon.png", "/controls.css", "/lights.css", "/lights.js", "/healthz"}
+CONTROL_PANELS = {"/controls/panel/lights", "/controls/panel/rope"}
+PAGES = CAMERA_PAGES | CONTROL_PANELS | {"/", "/internet", "/controls", "/logo.png", "/app-icon.png", "/controls.css", "/lights.css", "/lights.js", "/healthz"}
 ACTIONS = {"/controls/light", "/controls/network", "/controls/rope"}
 HEADERS = ("Content-Type", "Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy")
 MAX_BODY = 4 * 1024 * 1024
@@ -62,10 +63,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def forward(self, route, *, data=None, head=False):
         headers = {}
-        if route in ACTIONS | CAMERA_PAGES | {"/controls", "/internet"} and self.owner():
+        if route in ACTIONS | CAMERA_PAGES | CONTROL_PANELS | {"/controls", "/internet"} and self.owner():
             headers["X-GoGoVan-Proxy-Key"] = self.server.controls["key"]
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+            if self.headers.get_all("Accept") == ["application/json"]:
+                headers["Accept"] = "application/json"
         request = Request(self.server.upstream + route, data=data, headers=headers)
         timeout = 55 if route in ACTIONS else 20
         try:

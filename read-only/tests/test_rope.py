@@ -51,20 +51,25 @@ class RopeTest(unittest.TestCase):
 
     def test_selection_persistence_and_off_brightness(self):
         self.assertEqual(rope.set_rope("brightness", "25")[0], 200)
-        self.assertEqual(rope._selection(self.address)["power"], "unknown")
-        self.assertIn("Next color or On uses 25%", rope.rope_html(True))
-        self.send.assert_not_called()
-        self.assertEqual(rope.set_rope("color", "purple")[0], 200)
+        self.assertEqual(rope._selection(self.address)["power"], "on")
+        self.assertIn("Last confirmed: White at 25%", rope.rope_html(True))
+        self.send.assert_called_once_with("/venv/python", "on", "white", 25)
+        self.send.reset_mock()
+        code, result = rope.set_rope("color", "purple")
+        self.assertEqual(code, 200)
+        self.assertEqual((result["power"], result["color"], result["brightness"], result["verified"]),
+                         ("on", "purple", 25, True))
         self.send.assert_called_once_with("/venv/python", "on", "purple", 25)
         self.assertEqual(rope.set_rope("brightness", "40")[0], 200)
         self.send.assert_called_with("/venv/python", "brightness", "purple", 40)
         self.assertEqual(rope.set_rope("power", "off")[0], 200)
         self.send.reset_mock()
         self.assertEqual(rope.set_rope("brightness", "70")[0], 200)
-        self.send.assert_not_called()
+        self.send.assert_called_once_with("/venv/python", "on", "purple", 70)
+        self.send.reset_mock()
         self.assertEqual(rope.set_rope("power", "on")[0], 200)
         self.send.assert_called_once_with("/venv/python", "on", "purple", 70)
-        self.assertIn("Last requested: Purple at 70%.", rope.rope_html(True))
+        self.assertIn("Last confirmed: Purple at 70%.", rope.rope_html(True))
         self.assertEqual(rope._selection("02:00:00:00:00:02")["power"], "unknown")
         self.assertEqual(self.state.stat().st_mode & 0o077, 0)
 
@@ -106,26 +111,64 @@ class RopeTest(unittest.TestCase):
             self.state.write_text(state)
             self.assertEqual(rope._selection(self.address)["power"], "unknown")
 
-    def test_gatt_acknowledges_every_frame_and_rejects_wrong_characteristic(self):
-        scanner = MagicMock()
+    def test_reuses_verified_strip_connection_and_confirms_actual_output_bytes(self):
+        scanner, client_class = MagicMock(), MagicMock()
         scanner.find_device_by_address = AsyncMock(return_value=object())
-        client_class = MagicMock()
-        client = client_class.return_value.__aenter__.return_value
-        characteristic = MagicMock()
-        client.services = MagicMock()
-        client.services.get_characteristic.return_value = characteristic
-        frames = rope._frames("on", "blue", 50)
-        def send():
-            return asyncio.run(rope._transmit(self.address, frames, scanner, client_class))
-        characteristic.properties = ["write"]
-        self.assertEqual(send(), 0)
-        self.assertEqual([call.args[1] for call in client.write_gatt_char.await_args_list], list(frames))
-        self.assertTrue(all(call.kwargs == {"response": True} for call in client.write_gatt_char.await_args_list))
-        client.services.get_characteristic.assert_called_once_with(rope.CHARACTERISTIC)
-        client.write_gatt_char.reset_mock()
-        characteristic.properties = ["write-without-response"]
-        self.assertEqual(send(), 3)
+        client = client_class.return_value
+        client.connect, client.disconnect, client.start_notify = AsyncMock(), AsyncMock(), AsyncMock()
+        client.is_connected = True
+        control, notify = MagicMock(), MagicMock()
+        control.properties = ["write", "write-without-response"]
+        notify.properties = ["notify"]
+        client.services.get_characteristic.side_effect = {rope.CHARACTERISTIC: control,
+                                                          rope.STATUS_CHARACTERISTIC: notify}.get
+        radio = rope.StripConnection(self.address, scanner, client_class)
+        replies = iter(bytes.fromhex(s) for s in (
+            "66102400320e000000000399", "66102300320e003f00000399",
+            "66102300320e000c3f000399", "66102400320e000c3f000399",
+            "66102300320e000101000399", "66102300320e000101000399",
+        ))
+        frames = []
+        async def write(control, frame, *, response):
+            self.assertTrue(response)
+            if frame == rope.STATUS_QUERY:
+                radio._notify(None, next(replies))
+            else:
+                frames.append(frame)
+        client.write_gatt_char = AsyncMock(side_effect=write)
+        async def exercise():
+            self.assertEqual(await radio.apply(()), 0)
+            self.assertEqual(frames, [])
+            self.assertEqual(await radio.apply(rope._frames("on", "green", 25)), 0)
+            self.assertEqual(await radio.apply(rope._frames("brightness", "amber", 25)), 0)
+            self.assertEqual(await radio.apply(rope._frames("off", "amber", 25)), 0)
+            self.assertEqual(await radio.apply(rope._frames("on", "red", 95)), 5)
+            await radio.close()
+        asyncio.run(exercise())
+        self.assertEqual(frames, [rope.POWER_ON, bytes.fromhex("5600003f00f0aa"),
+                                  bytes.fromhex("56003f0c00f0aa"), rope.POWER_OFF,
+                                  rope.POWER_ON, bytes.fromhex("5600f20000f0aa")])
+        scanner.find_device_by_address.assert_awaited_once()
+        client.connect.assert_awaited_once()
+        client.start_notify.assert_awaited_once()
+        client.disconnect.assert_awaited_once()
+
+    def test_missing_device_or_missing_status_gate_blocks_writes(self):
+        scanner, client_class = MagicMock(), MagicMock()
+        scanner.find_device_by_address = AsyncMock(return_value=None)
+        client = client_class.return_value
+        client.connect, client.disconnect, client.write_gatt_char = AsyncMock(), AsyncMock(), AsyncMock()
+        client.services.get_characteristic.return_value.properties = ["write-without-response"]
+        radio = rope.StripConnection(self.address, scanner, client_class)
+        self.assertEqual(asyncio.run(radio.apply((rope.POWER_OFF,))), 2)
+        scanner.find_device_by_address.return_value = object()
+        self.assertEqual(asyncio.run(radio.apply((rope.POWER_OFF,))), 3)
         client.write_gatt_char.assert_not_awaited()
-        scanner.find_device_by_address.return_value = None
-        self.assertEqual(send(), 2)
-        client.write_gatt_char.assert_not_awaited()
+        client.disconnect.assert_awaited_once()
+
+    def test_mismatch_and_missing_readback_do_not_persist(self):
+        rope.set_rope("color", "teal")
+        for code, status in ((5, 502), (6, 504)):
+            self.send.return_value = code
+            self.assertEqual(rope.set_rope("color", "red")[0], status)
+            self.assertEqual(rope._selection(self.address)["color"], "teal")

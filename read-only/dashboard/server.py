@@ -1,4 +1,4 @@
-"""Serve the private dashboard and its two owner-authorized actions."""
+"""Serve the private dashboard and its owner-authorized controls."""
 
 import hmac
 import json
@@ -9,11 +9,11 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from controls_page import receipt, render_controls
-from lights_screen import set_light
+from lights_screen import lights_html, preview_light, set_light
 from network_control import switch_source
 from network_screen import render_network
 from power_screen import render
-from rope_screen import set_rope
+from rope_screen import rope_html, set_rope
 
 STATIC = {path: (Path(__file__).with_name(path[1:]), mime) for path, mime in (
     ("/logo.png", "image/png"), ("/app-icon.png", "image/png"), ("/controls.css", "text/css; charset=utf-8"),
@@ -25,6 +25,7 @@ CAMERA_FILES = {
 }
 CAMERA_POLICY = ("default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; "
                  "connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+PANELS = {"/controls/panel/lights": lights_html, "/controls/panel/rope": rope_html}
 ACTIONS = {"/controls/light", "/controls/network", "/controls/rope"}
 POLICY = ("default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
           "script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -73,6 +74,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 page = render_controls(can_control=self.owner())
             self.reply(200, "text/html; charset=utf-8", page.encode(), head=head)
+        elif route in PANELS:
+            panel = PANELS[route](can_control=self.owner())
+            self.reply(200, "text/html; charset=utf-8", panel.encode(), head=head)
         elif route in CAMERA_FILES:
             if not self.owner():
                 self.reply(403, "text/plain; charset=utf-8",
@@ -107,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         if len(raw) != length:
             raise ValueError
-        pairs = parse_qsl(raw.decode("ascii"), strict_parsing=True, max_num_fields=2,
+        pairs = parse_qsl(raw.decode("ascii"), strict_parsing=True, max_num_fields=3,
                           keep_blank_values=True, errors="strict")
         fields = dict(pairs)
         if len(fields) != len(pairs):
@@ -124,9 +128,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = self.form()
             if self.path == "/controls/light":
-                if set(data) != {"zone", "level"} or not re.fullmatch(r"[0-9]{1,3}", data["level"]):
+                phase = data.pop("phase", None)
+                if (set(data) != {"zone", "level"} or phase not in (None, "preview")
+                        or not re.fullmatch(r"[0-9]{1,3}", data["level"])):
                     raise ValueError
-                status, info = set_light(data["zone"], int(data["level"]))
+                change = preview_light if phase == "preview" else set_light
+                status, info = change(data["zone"], int(data["level"]))
             elif self.path == "/controls/rope":
                 if set(data) != {"action", "value"}:
                     raise ValueError
@@ -137,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
                 status, info = switch_source(data["source"])
         except ValueError:
             status, info = 400, {"message": "Choose a valid control and value."}
+        if self.headers.get_all("Accept") == ["application/json"]:
+            self.reply(status, "application/json; charset=utf-8", json.dumps(info).encode())
+            return
         page = receipt(info["message"], self.path)
         self.reply(status, "text/html; charset=utf-8", page.encode())
 
