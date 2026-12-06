@@ -64,6 +64,10 @@ Lighting uses the original Firefly G12 zone map and the Pi's SocketCAN interface
 
 The original rope light has its own Bluetooth controller. Set `GOGOVAN_ROPE_ADDRESS` to its known address and `GOGOVAN_BLE_PYTHON` to a local Python executable with Bleak in the Pi's private dashboard environment. Set the desired brightness before selecting a color or turning the strip on. The controller accepts power and solid-color commands and does not report the actual lamp state. A successful receipt refers to the controller accepting the write. Its connection is independent of the Firefly adapter.
 
+## Check a reconnected Firefly cable
+
+On the original Raspberry Pi 4 with the stock Waveshare 2-CH CAN HAT+ and the coach cable on physical CAN_0, run `bash services/check-firefly --preflight` from this directory. For the temporary listen-only check, run `bash services/check-firefly` as the Pi user and enter that user's password at the local sudo prompt. This checks the installed dashboard’s zone definitions. It loads the two runtime overlays, identifies the interface by its SPI device, verifies listen-only mode, listens for fresh zone reports for up to 12 seconds, and removes the temporary configuration. It leaves boot settings alone. A positive count verifies reception. Normal command mode is a separate setup step.
+
 ## Verification and version history
 
 On the Pi, use the project virtual environment:

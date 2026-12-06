@@ -1,0 +1,91 @@
+#!/bin/bash
+# One-time passive check for the original Waveshare 2-CH CAN HAT+, stock CAN_0.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+die() { echo "$*" >&2; exit 1; }
+
+[[ $(id -u) != 0 ]] || die "Run as the Pi login user. Only the driver and link setup need sudo."
+[[ $# -le 1 && (${1:-} == "" || ${1:-} == --preflight) ]] || die "Usage: check-firefly [--preflight]"
+[[ $(tr -d '\0' </proc/device-tree/model) == "Raspberry Pi 4 Model B"* ]] || die "Expected the original Pi 4."
+[[ $(dtoverlay -l) == "No overlays loaded" ]] || die "Existing runtime overlays need review."
+[[ -z $(ls -A /sys/bus/spi/devices) ]] || die "SPI is already in use. Inspect the current configuration."
+for path in /sys/class/net/*/type; do
+    [[ $(cat "$path") != 280 ]] || die "An existing CAN interface needs inspection."
+done
+for unit in systemd-networkd can1-setup can-bridge; do
+    if systemctl is-active --quiet "$unit"; then die "$unit is active. Review it before probing."; fi
+done
+types=$(nmcli -t -f TYPE connection show) || die "Could not verify network profiles."
+if grep -qx can <<<"$types"; then die "An existing CAN network profile needs review."; fi
+for pin in 13 16 17 18 19 20 21 22; do
+    pinctrl get "$pin" | grep -Eq '^[[:space:]]*[0-9]+:[[:space:]]+ip[[:space:]]' || die "GPIO $pin already configured. Review the adapter."
+done
+dash="$HOME/gogovan-private-dashboard"
+[[ -r "$dash/lights_screen.py" ]] || die "Dashboard zone definitions unavailable."
+modinfo mcp251x >/dev/null
+for name in spi1-3cs mcp2515; do
+    [[ -r "/boot/firmware/overlays/$name.dtbo" ]] || die "Missing $name overlay."
+done
+python3 -c 'import socket; socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW).close()'
+echo "Preflight passed. Original Waveshare 2-CH CAN HAT+, stock CAN_0, 250 kbps."
+[[ ${1:-} != --preflight ]] || exit 0
+
+declare -a owned=()
+nic=""
+cleanup() {
+    result=$?
+    trap - EXIT INT TERM HUP
+    set +e
+    if [[ -n "$nic" && -e "/sys/class/net/$nic" ]]; then
+        sudo -n ip link set dev "$nic" down || result=1
+    fi
+    for ((i=${#owned[@]}-1; i>=0; i--)); do
+        top=$(dtoverlay -l | awk '/^[[:space:]]*[0-9]+:/ {top=$2} END{print top}')
+        if [[ "$top" != "${owned[i]}" ]]; then
+            echo "Overlay stack changed. Leaving it for review." >&2; result=1; break
+        fi
+        sudo -n dtoverlay -r || { result=1; break; }
+    done
+    exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+echo "This check listens for lighting reports, then removes its temporary driver configuration."
+sudo -p '[Firefly check] Pi password for %u: ' dtoverlay spi1-3cs cs0_spidev=off cs1_spidev=off cs2_spidev=off
+owned+=(spi1-3cs)
+sudo -n dtoverlay mcp2515 spi1-1 oscillator=16000000 interrupt=22
+owned+=(mcp2515)
+port=/sys/bus/spi/devices/spi1.1
+for ((i=0; i<30; i++)); do
+    compgen -G "$port/net/*" >/dev/null && break
+    sleep 0.2
+done
+shopt -s nullglob
+ports=("$port"/net/*)
+[[ ${#ports[@]} == 1 && $(basename "$(readlink -f "$port/driver")") == mcp251x ]] || die "No MCP2515 answered on the documented CAN_0 port."
+iface=${ports[0]##*/}
+[[ $(cat "/sys/class/net/$iface/type") == 280 ]] || die "Expected a CAN device."
+[[ ! -e /sys/class/net/ggvlisten0 ]] || die "Probe interface name already in use."
+[[ $(( $(cat "/sys/class/net/$iface/flags") & 1 )) == 0 ]] || die "Interface already up. Stopping before sampling."
+sudo -n ip link set dev "$iface" name ggvlisten0
+nic=ggvlisten0
+sudo -n ip link set dev "$nic" type can bitrate 250000 listen-only on
+ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || die "The driver did not confirm listen-only mode."
+sudo -n ip link set dev "$nic" up
+ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || die "Listen-only mode unavailable."
+python3 - "$dash" "$nic" <<'PY'
+import socket, struct, sys
+sys.path.insert(0, sys.argv[1])
+from lights_screen import DIMMER_STATUS, ZONES, _read_levels
+with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
+    bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, struct.pack("=II", DIMMER_STATUS, 0xffffffff))
+    bus.bind((sys.argv[2],))
+    levels = _read_levels(bus, ZONES, seconds=12)
+print(f"Fresh Firefly light zones: {len(levels)} of {len(ZONES)}.")
+if levels:
+    print("Reporting zones: " + ", ".join(ZONES[key] for key in ZONES if key in levels))
+else:
+    print("The adapter answered, but the Pi received no matching Firefly light reports in 12 seconds.")
+raise SystemExit(0 if levels else 2)
+PY
