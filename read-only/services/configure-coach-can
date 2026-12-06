@@ -1,0 +1,121 @@
+#!/usr/bin/python3 -I
+"""Manage only the original Firefly MCP2515 on physical CAN_0, without sending frames."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+PORT = Path("/sys/bus/spi/devices/spi1.1")
+INTERFACES = Path("/sys/class/net")
+OWNER = Path("/run/gogovan-coach-can/ifindex")
+NAME = "ggvcoach0"
+BITRATE = 250000
+
+
+def ip(*args):
+    return subprocess.run(["/usr/bin/ip", *args], check=True, text=True,
+                          stdout=subprocess.PIPE, timeout=6).stdout
+
+
+def device():
+    if (PORT / "driver").resolve().name != "mcp251x":
+        return None
+    names = list((PORT / "net").glob("*"))
+    if len(names) != 1:
+        return None
+    name = names[0].name
+    link = INTERFACES / name
+    if (link / "device").resolve() != PORT.resolve() or (link / "type").read_text().strip() != "280":
+        raise RuntimeError("The SPI port is not bound to the expected CAN network device.")
+    return name, int((link / "ifindex").read_text())
+
+
+def link_info(name):
+    data, = json.loads(ip("-json", "-details", "link", "show", "dev", name))
+    if data["ifname"] != name or data["linkinfo"]["info_kind"] != "can" or data.get("master"):
+        raise RuntimeError("Expected an independent CAN interface.")
+    return data
+
+
+def check_timing(info):
+    data = info["linkinfo"]["info_data"]
+    if data["bittiming"]["bitrate"] != BITRATE or data.get("ctrlmode", []):
+        raise RuntimeError("Controller did not confirm classic CAN normal mode at 250 kbps.")
+
+
+def check_active(info):
+    check_timing(info)
+    if "UP" not in info["flags"] or info["linkinfo"]["info_data"]["state"] != "ERROR-ACTIVE":
+        raise RuntimeError("Controller did not enter its active CAN state.")
+
+
+def owner_index():
+    try:
+        return int(OWNER.read_text().strip())
+    except FileNotFoundError:
+        return None
+
+
+def stop():
+    idx = owner_index()
+    if idx is None:
+        return
+    found = device()
+    if found is None:
+        OWNER.unlink()
+        return
+    name, current = found
+    if current != idx:
+        raise RuntimeError("Interface identity changed. Leaving it untouched.")
+    if name == NAME and "UP" in link_info(name)["flags"]:
+        ip("link", "set", "dev", NAME, "down")
+    OWNER.unlink()
+
+
+def start():
+    for _ in range(41):
+        found = device()
+        if found:
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("No MCP2515 on stock CAN_0 (SPI1.1). Check the HAT+ boot overlays.")
+    name, idx = found
+    previous = owner_index()
+    if previous is not None and previous != idx:
+        raise RuntimeError("Service ownership changed. Review before continuing.")
+    if name != NAME and (not re.fullmatch(r"can[0-9]+", name) or (INTERFACES / NAME).exists()):
+        raise RuntimeError("The interface or target name is already in use.")
+    info = link_info(name)
+    if "UP" in info["flags"]:
+        if name != NAME or previous != idx:
+            raise RuntimeError("An existing active interface is already in use.")
+        check_active(info)
+        return
+    if previous is None:
+        OWNER.write_text(f"{idx}\n")
+    try:
+        if name != NAME:
+            ip("link", "set", "dev", name, "name", NAME)
+        ip("link", "set", "dev", NAME, "type", "can", "bitrate", str(BITRATE),
+           "loopback", "off", "listen-only", "off")
+        check_timing(link_info(NAME))
+        ip("link", "set", "dev", NAME, "up")
+        check_active(link_info(NAME))
+    except BaseException:
+        stop()
+        if name != NAME and device() == (NAME, idx) and not (INTERFACES / name).exists():
+            ip("link", "set", "dev", NAME, "name", name)
+        raise
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in (["start"], ["stop"]):
+        raise SystemExit("Usage: configure-coach-can start|stop")
+    try:
+        (start if sys.argv[1] == "start" else stop)()
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        raise SystemExit(str(exc))

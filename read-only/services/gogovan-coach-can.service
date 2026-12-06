@@ -1,0 +1,26 @@
+[Unit]
+Description=GoGoVan Firefly CAN interface on the original Waveshare CAN_0 port
+After=systemd-modules-load.service
+StartLimitIntervalSec=180
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=gogovan-coach-can
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+ExecStart=/usr/local/libexec/gogovan/configure-coach-can start
+ExecStop=/usr/local/libexec/gogovan/configure-coach-can stop
+Restart=on-failure
+RestartSec=10s
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

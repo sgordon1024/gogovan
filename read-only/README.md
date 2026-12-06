@@ -6,7 +6,7 @@ This directory contains the Pi dashboard, its Victron GX collector and the optio
 
 - **Power** shows battery charge, voltage, current, temperature and net watts, solar production and yield, and inverter and AC input readings when their sources supply them. Each measurement has its own receipt time. After 60 seconds, the screen shows the age of the last report. A missing input stays unknown. Battery time to go appears when the GX supplies an estimate during discharge.
 - **Internet** shows the Pi’s cached NetworkManager connectivity result, outbound IPv4 interface, Ethernet link and Wi-Fi link. On the GL.iNet installation, the source picker opens the local router admin panel. While on the van Wi-Fi, choose Internet, Repeater, then Switch Network to select a saved T-Mobile or Starlink network. The default route alone cannot identify the provider.
-- **Controls** shows eight Firefly lighting zones. Each level is a fresh observation from the coach controller. Tap a zone name to toggle it, drag the brightness slider or use the moon and sun for 1% and 100%. Interior and Exterior switches command their group and check each zone. When the Pi cannot see the controller, the page shows its status and a Recheck connection link. Sending a change requires a current reading for that zone on `can1`. A successful change requires a matching report after the command. The awning light is a separate lighting zone. The awning panel explains when to use the factory switch. App movement requires a verified Park input and a confirmed stop path.
+- **Controls** shows eight Firefly lighting zones. Each level is a fresh observation from the coach controller. Tap a zone name to toggle it, drag the brightness slider or use the moon and sun for 1% and 100%. Interior and Exterior switches command their group and check each zone. When the Pi cannot see the controller, the page shows its status and a Recheck connection link. Sending a change requires a current reading for that zone on the configured coach CAN interface. A successful change requires a matching report after the command. The awning light is a separate lighting zone. The awning panel explains when to use the factory switch. App movement requires a verified Park input and a confirmed stop path.
 - The screens support a phone Home Screen icon. The collector listens for Victron notifications and sends read requests every 30 seconds.
 
 ## Camera prototype
@@ -32,7 +32,7 @@ python3 -m venv "$HOME/gogovan-recovery-env"
 "$HOME/gogovan-recovery-env/bin/pip" install -r collector/requirements.txt
 cp dashboard/*.py dashboard/*.html dashboard/*.png dashboard/*.css dashboard/*.js "$HOME/gogovan-private-dashboard/"
 cp collector/read-only-telemetry.py "$HOME/gogovan-recovery-staged/"
-cp services/*.service "$HOME/.config/systemd/user/"
+cp services/gogovan-private-dashboard.service services/gogovan-readonly-telemetry.service "$HOME/.config/systemd/user/"
 ```
 
 Create a local `~/.config/gogovan/telemetry.json` from `collector/telemetry.example.json`. Supply the GX broker host, portal ID and installed VE.Bus and solar charger instances. Optional device instances can be omitted. Set `output_path` to the absolute path of a file in the state directory created above. On an existing installation, use the current snapshot path so previous readings remain available during recovery.
@@ -60,13 +60,33 @@ On the Mac and Pi, create `~/.config/gogovan/controls.json` with permissions `06
 
 For the GL.iNet installation, set `GOGOVAN_ROUTER_ADMIN_IP` in the Pi dashboard environment to the verified router's LAN address. The router keeps its own login. For the original Pi travel-router installation, `GOGOVAN_WAN_TMOBILE_UUID` and `GOGOVAN_WAN_STARLINK_UUID` identify its two saved uplink profiles. Leave them unset for the GL.iNet installation. The direct switch requires the working travel-router topology, the system Python package dbus-python, and noninteractive NetworkManager permissions for network control and checkpoint rollback.
 
-Lighting uses the original Firefly G12 zone map and the Pi's SocketCAN interface through Python's standard library. The driver and coach bus must already be available as `can1`. The legacy MQTT command bridge is unnecessary. Connecting the vehicle OBD reader by itself does not supply this coach bus or a gear signal. No awning motion endpoint is installed.
+Lighting uses the original Firefly G12 zone map and the Pi's SocketCAN interface through Python's standard library. Use `GOGOVAN_LIGHT_INTERFACE` in the Pi dashboard environment to select the coach CAN interface. Existing installations default to `can1`. The legacy MQTT command bridge is unnecessary. Connecting the vehicle OBD reader by itself does not supply this coach bus or a gear signal. No awning motion endpoint is installed.
 
 The original rope light has its own Bluetooth controller. Set `GOGOVAN_ROPE_ADDRESS` to its known address and `GOGOVAN_BLE_PYTHON` to a local Python executable with Bleak in the Pi's private dashboard environment. Set the desired brightness before selecting a color or turning the strip on. The controller accepts power and solid-color commands and does not report the actual lamp state. A successful receipt refers to the controller accepting the write. Its connection is independent of the Firefly adapter.
 
 ## Check a reconnected Firefly cable
 
 On the original Raspberry Pi 4 with the stock Waveshare 2-CH CAN HAT+ and the coach cable on physical CAN_0, run `bash services/check-firefly --preflight` from this directory. For the temporary listen-only check, run `bash services/check-firefly` as the Pi user and enter that user's password at the local sudo prompt. This checks the installed dashboard’s zone definitions. It loads the two runtime overlays, identifies the interface by its SPI device, verifies listen-only mode, listens for fresh zone reports for up to 12 seconds, and removes the temporary configuration. It leaves boot settings alone. A positive count verifies reception. Normal command mode is a separate setup step.
+
+## Optional Firefly interface at startup
+
+Use this setup only for the original Waveshare 2-CH CAN HAT+ on a Pi 4, with stock jumpers and the Firefly cable on physical CAN_0. Confirm reception with the temporary check first. For owner-enabled normal operation, the Pi boot configuration needs both overlays in the following order, in a section that applies to this Pi:
+
+```ini
+dtoverlay=spi1-3cs,cs0_spidev=off,cs1_spidev=off,cs2_spidev=off
+dtoverlay=mcp2515,spi1-1,oscillator=16000000,interrupt=22
+```
+
+Install the system service from this directory:
+
+```sh
+sudo install -D -m 0755 services/configure-coach-can /usr/local/libexec/gogovan/configure-coach-can
+sudo install -m 0644 services/gogovan-coach-can.service /etc/systemd/system/gogovan-coach-can.service
+sudo systemctl daemon-reload
+sudo systemctl enable gogovan-coach-can.service
+```
+
+Set `GOGOVAN_LIGHT_INTERFACE=ggvcoach0` in the private dashboard environment. Once the boot overlays are loaded, the service identifies the MCP2515 by its SPI1.1 device path and brings up `ggvcoach0` at 250 kbps. Check `systemctl status gogovan-coach-can.service` and `ip -details link show ggvcoach0`. Restart the user dashboard service after changing its environment. A fresh report enables the corresponding lighting zone in the owner dashboard. The startup service itself sends no application commands.
 
 ## Verification and version history
 
