@@ -1,0 +1,86 @@
+#!/usr/bin/python3 -I
+"""Record electrical observations from the factory awning controls for 20 minutes."""
+
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import time
+
+INTERFACE = "ggvcoach0"
+PORT = Path("/sys/bus/spi/devices/spi1.1")
+FRAME = struct.Struct("=IB3x8s")
+FILTER = struct.Struct("=II")
+EXTENDED = 0x80000000
+REMOTE = 0x40000000
+ERROR = 0x20000000
+DGN_MASK = 0x03FFFF00
+STATUS = 0x01FEDA00
+COMMAND = 0x01FEDB00
+G12 = 0x9B
+PI = 0x44
+DIRECTIONS = {3: "extend", 4: "retract"}
+FILTERS = (FILTER.pack(EXTENDED | STATUS | G12, EXTENDED | REMOTE | DGN_MASK | 0xFF)
+           + FILTER.pack(EXTENDED | COMMAND, EXTENDED | REMOTE | DGN_MASK))
+
+
+def observation(frame):
+    if len(frame) != FRAME.size:
+        return None
+    ident, length, data = FRAME.unpack(frame)
+    if (ident & (EXTENDED | REMOTE | ERROR)) != EXTENDED or length != 8:
+        return None
+    direction = DIRECTIONS.get(data[0])
+    if direction is None:
+        return None
+    dgn, source = ident & DGN_MASK, ident & 0xFF
+    if dgn == STATUS and source == G12:
+        level = data[2]
+        value = f"{level / 2:g}%" if level <= 200 else f"unavailable (0x{level:02x})"
+        return f"G12 {direction} output report: {value}"
+    if dgn == COMMAND and source != PI:
+        return (f"{direction} command observed: source=0x{source:02x} "
+                f"command=0x{data[3]:02x} level_byte=0x{data[2]:02x}")
+    return None
+
+
+def record(message):
+    stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    print(f"{stamp} {message}", flush=True)
+
+
+def main():
+    if os.environ.get("GOGOVAN_LIGHT_INTERFACE") != INTERFACE:
+        raise ValueError("Set GOGOVAN_LIGHT_INTERFACE to the verified coach port ggvcoach0.")
+    link = Path("/sys/class/net") / INTERFACE
+    if ((link / "device").resolve(strict=True) != PORT.resolve(strict=True)
+            or (PORT / "driver").resolve(strict=True).name != "mcp251x"
+            or (link / "type").read_text().strip() != "280"
+            or not (int((link / "flags").read_text().strip(), 16) & 1)):
+        raise ValueError("The expected coach CAN port is unavailable.")
+    with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
+        bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, FILTERS)
+        bus.bind((INTERFACE,))
+        record("Listening for 20 minutes. Output reports describe electrical levels; awning position and motion are unverified.")
+        deadline = time.monotonic() + 1200
+        counts = 0
+        while (remaining := deadline - time.monotonic()) > 0:
+            bus.settimeout(remaining)
+            try:
+                frame = bus.recv(FRAME.size)
+            except socket.timeout:
+                break
+            event = observation(frame)
+            if event:
+                counts += 1
+                record(event)
+        record(f"Observation complete. Matching reports and commands: {counts}.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, AttributeError) as exc:
+        sys.exit(str(exc))

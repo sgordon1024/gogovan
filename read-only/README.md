@@ -90,6 +90,10 @@ sudo systemctl enable gogovan-coach-can.service
 
 Set `GOGOVAN_LIGHT_INTERFACE=ggvcoach0` in the private dashboard environment. Once the boot overlays are loaded, the service identifies the MCP2515 by its SPI1.1 device path and brings up `ggvcoach0` at 250 kbps. Check `systemctl status gogovan-coach-can.service` and `ip -details link show ggvcoach0`. Restart the user dashboard service after changing its environment. A fresh report enables the corresponding lighting zone in the owner dashboard. The startup service itself sends no application commands.
 
+## Observe the factory awning switch
+
+With the normal lighting service active, run `GOGOVAN_LIGHT_INTERFACE=ggvcoach0 python3 services/observe-awning-switch` on the Pi. The observer receives factory commands and electrical output reports for the two historically mapped awning outputs for up to 20 minutes. Correlate these with the owner's observations of actual movement and stopping. Neither a relay report nor a quiet bus establishes the awning's position.
+
 ## Verification and version history
 
 On the Pi, use the project virtual environment:
