@@ -29,6 +29,7 @@ DIMMER_STATUS = 0x80000000 | 0x19FEDA9B
 # error-frame receive list and must stay clear for normal dimmer reports.
 DIMMER_FILTER = struct.pack("=II", DIMMER_STATUS, 0x80000000 | 0x40000000 | 0x1FFFFFFF)
 LIGHT_INTERFACE = os.environ.get("GOGOVAN_LIGHT_INTERFACE", "can1")
+LISTEN_ONLY_INTERFACE = "ggvlisten0"
 FRAME = struct.Struct("=IB3x8s")
 DIMMER_COMMAND = 0x80000000 | 0x19FEDB44
 ADDRESS_CLAIM = FRAME.pack(0x80000000 | 0x18EEFF44, 8, bytes.fromhex("0000000000008000"))
@@ -126,6 +127,10 @@ def _row(key, label, value, owner):
 
 def lights_html(can_control=False):
     levels, issue = lights_state()
+    if LIGHT_INTERFACE == LISTEN_ONLY_INTERFACE:
+        can_control = False
+        if levels:
+            issue = f"Live readings only. {len(levels)} of {len(ZONES)} lights reporting."
     if not issue and len(levels) < len(ZONES):
         issue = "Waiting for readings from the remaining lights."
     if not issue and not can_control:
@@ -197,6 +202,8 @@ def _change(targets, label, level):
 
 
 def set_light(zone, level):
+    if LIGHT_INTERFACE == LISTEN_ONLY_INTERFACE:
+        return 403, {"message": "The lighting connection is in listen-only mode."}
     if not isinstance(zone, str) or type(level) is not int or not 0 <= level <= 100:
         return 400, {"message": "Choose a listed light and a whole-number brightness from 0 to 100."}
     if zone in ZONES:

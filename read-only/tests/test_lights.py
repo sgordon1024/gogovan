@@ -116,6 +116,22 @@ class LightsTest(unittest.TestCase):
         self.assertEqual(controller.count('class="light-row zone-summary"'), 7)
         self.assertIn("remaining lights", controller)
 
+    def test_listen_only_shows_levels_and_denies_all_light_commands(self):
+        # Both exterior zones are known, so the normal owner page would offer
+        # individual controls and its exterior group switch.
+        with patch.object(lights, "LIGHT_INTERFACE", "ggvlisten0"), patch.object(
+            lights, "lights_state", return_value=({"awning": 0, "step": 37.5}, "")
+        ), patch.object(lights, "_bus") as bus:
+            page = lights.lights_html(True)
+            self.assertIn("Live readings only. 2 of 8 lights reporting.", page)
+            self.assertIn(">37.5%<", page)
+            self.assertIn(">Off<", page)
+            self.assertEqual(page.count(">Unknown<"), 6)
+            self.assertNotIn("<form", page)
+            for target in ("step", "exterior"):
+                self.assertEqual(lights.set_light(target, 0)[0], 403)
+            bus.assert_not_called()
+
     def test_group_checks_all_zones_and_applies_original_80_percent(self):
         sender = FakeBus(status(0x15, 0), status(0x17, 0))
         observer = FakeBus(status(0x15, 160), status(0x17, 160))

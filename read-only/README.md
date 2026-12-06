@@ -68,6 +68,8 @@ The original rope light has its own Bluetooth controller. Set `GOGOVAN_ROPE_ADDR
 
 On the original Raspberry Pi 4 with the stock Waveshare 2-CH CAN HAT+ and the coach cable on physical CAN_0, run `bash services/check-firefly --preflight` from this directory. For the temporary listen-only check, run `bash services/check-firefly` as the Pi user and enter that user's password at the local sudo prompt. This checks the installed dashboard’s zone definitions. It loads the two runtime overlays, identifies the interface by its SPI device, verifies listen-only mode, listens for fresh zone reports for up to 12 seconds, and removes the temporary configuration. It leaves boot settings alone. A positive count verifies reception. Normal command mode is a separate setup step.
 
+For a live display until the next Pi restart, the same helper supports `--dashboard-listen` as a transient system service. Run a root-owned copy in `/run`, set `GOGOVAN_LIGHT_INTERFACE=ggvlisten0` in a runtime override for the dashboard service, and restart the dashboard. The Lights panel displays fresh levels and rejects lighting commands in this mode. Stopping the listener releases the temporary interface. Stop it before enabling the normal-mode service below.
+
 ## Optional Firefly interface at startup
 
 Use this setup only for the original Waveshare 2-CH CAN HAT+ on a Pi 4, with stock jumpers and the Firefly cable on physical CAN_0. Confirm reception with the temporary check first. For owner-enabled normal operation, the Pi boot configuration needs both overlays in the following order, in a section that applies to this Pi:

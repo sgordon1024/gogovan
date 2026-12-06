@@ -1,25 +1,41 @@
 #!/bin/bash
-# One-time passive check for the original Waveshare 2-CH CAN HAT+, stock CAN_0.
+# Passive diagnostic and temporary dashboard listener for the original Waveshare 2-CH CAN HAT+, stock CAN_0.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 die() { echo "$*" >&2; exit 1; }
 
-[[ $(id -u) != 0 ]] || die "Run as the Pi login user. Only the driver and link setup need sudo."
-[[ $# -le 1 && (${1:-} == "" || ${1:-} == --preflight) ]] || die "Usage: check-firefly [--preflight]"
+mode=${1:-}
+[[ $# -le 1 ]] || die "Usage: check-firefly [--preflight|--dashboard-listen]"
+admin=(sudo -n)
+case "$mode" in
+    ""|--preflight)
+        (( EUID != 0 )) || die "Run the diagnostic as the Pi login user." ;;
+    --dashboard-listen)
+        (( EUID == 0 )) || die "The temporary dashboard listener requires a system service."
+        admin=()
+        cd /
+        ;;
+    *) die "Usage: check-firefly [--preflight|--dashboard-listen]" ;;
+esac
 [[ $(tr -d '\0' </proc/device-tree/model) == "Raspberry Pi 4 Model B"* ]] || die "Expected the original Pi 4."
 for unit in systemd-networkd can1-setup can-bridge gogovan-coach-can; do
     if systemctl is-active --quiet "$unit"; then die "$unit is active. Review it before probing."; fi
 done
 types=$(nmcli -t -f TYPE connection show) || die "Could not verify network profiles."
 if grep -qx can <<<"$types"; then die "An existing CAN network profile needs review."; fi
-dash="$HOME/gogovan-private-dashboard"
-[[ -r "$dash/lights_screen.py" ]] || die "Dashboard zone definitions unavailable."
+if [[ "$mode" != --dashboard-listen ]]; then
+    dash="$HOME/gogovan-private-dashboard"
+    [[ -r "$dash/lights_screen.py" ]] || die "Dashboard zone definitions unavailable."
+fi
 command -v gpioget >/dev/null
 modinfo mcp251x >/dev/null
 for name in spi1-3cs mcp2515; do
     [[ -r "/boot/firmware/overlays/$name.dtbo" ]] || die "Missing $name overlay."
 done
-python3 -c 'import socket; socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW).close()'
+# Both modes lock the root-owned hardware definition, opened read-only.
+exec 8</boot/firmware/overlays/mcp2515.dtbo
+flock -n 8 || die "A Firefly check or dashboard listener is already running."
+python3 -I -S -c 'import socket; socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW).close()'
 # dtoverlay lists names and parameters by opening its saved overlays. The
 # overlays created by sudo can be readable only by root.
 expected=("No overlays loaded"
@@ -30,19 +46,21 @@ stack() {
 }
 owned=0
 nic=""
+listen_index=""
+sleeper=""
 port=/sys/bus/spi/devices/spi1.1
 drop_owned() {
     local listing
     while ((owned > 0)); do
-        listing=$(stack sudo -n) || { echo "Could not read the runtime overlay stack with sudo." >&2; return 1; }
+        listing=$(stack "${admin[@]}") || { echo "Could not read the runtime overlay stack with sudo." >&2; return 1; }
         if [[ "$listing" != "${expected[owned]}" ]]; then
             echo "Runtime overlays differ from this probe. Leaving them for review." >&2
             return 1
         fi
-        sudo -n dtoverlay -r || return 1
+        "${admin[@]}" dtoverlay -r || return 1
         owned=$((owned - 1))
     done
-    listing=$(stack sudo -n) && [[ "$listing" == "${expected[0]}" ]] || return 1
+    listing=$(stack "${admin[@]}") && [[ "$listing" == "${expected[0]}" ]] || return 1
     [[ -z $(ls -A /sys/bus/spi/devices) ]] || return 1
     # spi1-3cs can leave its released chip-selects as outputs. Before this
     # probe all three were inputs. Request them exclusively as inputs again,
@@ -54,6 +72,8 @@ if [[ ${1:-} == --preflight ]]; then
     [[ ! -e /sys/class/net/ggvlisten0 ]] || die "Previous probe interface present. Run without --preflight for authenticated verification."
     overlays=(/sys/kernel/config/device-tree/overlays/[0-9]*)
     [[ ! -e "${overlays[0]}" ]] || die "Existing runtime overlays need review."
+    current=$(stack) || die "Could not verify the runtime overlay stack."
+elif [[ "$mode" == --dashboard-listen ]]; then
     current=$(stack) || die "Could not verify the runtime overlay stack."
 else
     state_dir="$HOME/.local/state/gogovan"
@@ -77,7 +97,7 @@ else
         echo "Removing the previous probe's verified, idle temporary overlays."
         owned=2
         drop_owned || die "Could not clean up the previous probe."
-        current=$(stack sudo -n)
+        current=$(stack "${admin[@]}")
     fi
 fi
 [[ "$current" == "${expected[0]}" ]] || die "Existing runtime overlays need review."
@@ -95,8 +115,16 @@ cleanup() {
     local result=$? cleanup_ok=1
     trap - EXIT INT TERM HUP
     set +e
-    if [[ -n "$nic" && -e "/sys/class/net/$nic" ]]; then
-        [[ -e "$port/net/$nic" ]] && sudo -n ip link set dev "$nic" down || cleanup_ok=0
+    if [[ -n "$sleeper" ]]; then
+        kill "$sleeper" 2>/dev/null
+        wait "$sleeper" 2>/dev/null
+    fi
+    if [[ -n "$listen_index" ]]; then
+        [[ -e "$port/net/$nic/ifindex" && $(cat "$port/net/$nic/ifindex") == "$listen_index" ]] &&
+            ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || cleanup_ok=0
+    fi
+    if ((cleanup_ok)) && [[ -n "$nic" && -e "/sys/class/net/$nic" ]]; then
+        [[ -e "$port/net/$nic" ]] && "${admin[@]}" ip link set dev "$nic" down || cleanup_ok=0
     fi
     if ((owned > 0 && cleanup_ok)); then
         drop_owned || cleanup_ok=0
@@ -110,13 +138,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-echo "This check listens for lighting reports, then removes its temporary driver configuration."
-sudo -n dtoverlay spi1-3cs cs0_spidev=off cs1_spidev=off cs2_spidev=off
+if [[ "$mode" == --dashboard-listen ]]; then
+    echo "Starting the temporary listen-only dashboard interface."
+else
+    echo "This check listens for lighting reports, then removes its temporary driver configuration."
+fi
+"${admin[@]}" dtoverlay spi1-3cs cs0_spidev=off cs1_spidev=off cs2_spidev=off
 owned=1
-[[ $(stack sudo -n) == "${expected[1]}" ]] || die "Unexpected SPI overlay state."
-sudo -n dtoverlay mcp2515 spi1-1 oscillator=16000000 interrupt=22
+[[ $(stack "${admin[@]}") == "${expected[1]}" ]] || die "Unexpected SPI overlay state."
+"${admin[@]}" dtoverlay mcp2515 spi1-1 oscillator=16000000 interrupt=22
 owned=2
-[[ $(stack sudo -n) == "${expected[2]}" ]] || die "Unexpected CAN overlay state."
+[[ $(stack "${admin[@]}") == "${expected[2]}" ]] || die "Unexpected CAN overlay state."
 for ((i=0; i<30; i++)); do
     compgen -G "$port/net/*" >/dev/null && break
     sleep 0.2
@@ -128,12 +160,21 @@ iface=${ports[0]##*/}
 [[ $(cat "/sys/class/net/$iface/type") == 280 ]] || die "Expected a CAN device."
 [[ ! -e /sys/class/net/ggvlisten0 ]] || die "Probe interface name already in use."
 [[ $(( $(cat "/sys/class/net/$iface/flags") & 1 )) == 0 ]] || die "Interface already up. Stopping before sampling."
-sudo -n ip link set dev "$iface" name ggvlisten0
+"${admin[@]}" ip link set dev "$iface" name ggvlisten0
 nic=ggvlisten0
-sudo -n ip link set dev "$nic" type can bitrate 250000 listen-only on
+"${admin[@]}" ip link set dev "$nic" type can bitrate 250000 listen-only on
 ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || die "The driver did not confirm listen-only mode."
-sudo -n ip link set dev "$nic" up
+"${admin[@]}" ip link set dev "$nic" up
 ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || die "Listen-only mode unavailable."
+if [[ "$mode" == --dashboard-listen ]]; then
+    listen_index=$(cat "$port/net/$nic/ifindex")
+    echo "Dashboard listener ready on $nic. Stopping the service releases both overlays."
+    trap 'exit 0' TERM
+    sleep infinity &
+    sleeper=$!
+    wait "$sleeper"
+    exit 0
+fi
 python3 - "$dash" "$nic" <<'PY'
 import socket, sys
 from pathlib import Path
