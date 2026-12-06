@@ -1,5 +1,6 @@
 """Eight Firefly light zones from the original GoGoVan house controller."""
 
+import os
 import socket
 import struct
 import threading
@@ -24,6 +25,10 @@ ZONES = {key: label for group in GROUPS.values() for key, label, _ in group}
 INSTANCES = {instance: key for group in GROUPS.values() for key, _, instance in group}
 # Extended CAN frame flag + exact G12 DC_DIMMER_STATUS identifier from can-bridge.py.
 DIMMER_STATUS = 0x80000000 | 0x19FEDA9B
+# Filter the identifier plus extended/remote flags. Bit 29 selects the kernel
+# error-frame receive list and must stay clear for normal dimmer reports.
+DIMMER_FILTER = struct.pack("=II", DIMMER_STATUS, 0x80000000 | 0x40000000 | 0x1FFFFFFF)
+LIGHT_INTERFACE = os.environ.get("GOGOVAN_LIGHT_INTERFACE", "can1")
 FRAME = struct.Struct("=IB3x8s")
 DIMMER_COMMAND = 0x80000000 | 0x19FEDB44
 ADDRESS_CLAIM = FRAME.pack(0x80000000 | 0x18EEFF44, 8, bytes.fromhex("0000000000008000"))
@@ -51,12 +56,12 @@ def _decode(frame):
 def _bus():
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
         bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER,
-                       struct.pack("=II", DIMMER_STATUS, 0xFFFFFFFF))
-        bus.bind(("can1",))
+                       DIMMER_FILTER)
+        bus.bind((LIGHT_INTERFACE,))
         yield bus
 
 
-def _read_levels(bus, targets, expected=None, seconds=2):
+def _read_levels(bus, targets, expected=None, seconds=3.5):
     levels = {}
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
@@ -78,7 +83,7 @@ def _read_levels(bus, targets, expected=None, seconds=2):
 
 
 def lights_state():
-    if not Path("/sys/class/net/can1").exists():
+    if not (Path("/sys/class/net") / LIGHT_INTERFACE).exists():
         return {}, "The Pi cannot see the house lighting interface."
     try:
         with _bus() as bus:
@@ -157,7 +162,7 @@ def _send(bus, frame):
 
 
 def _change(targets, label, level):
-    if not Path("/sys/class/net/can1").exists():
+    if not (Path("/sys/class/net") / LIGHT_INTERFACE).exists():
         return 503, {"message": "The Pi cannot see the house lighting interface."}
     sent = []
     confirmed = {}

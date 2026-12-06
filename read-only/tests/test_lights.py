@@ -1,6 +1,7 @@
 """Exercise Firefly control and readback using in-memory CAN frames only."""
 
 import socket
+import struct
 import sys
 import unittest
 from contextlib import nullcontext
@@ -40,6 +41,12 @@ class LightsTest(unittest.TestCase):
             lights, "_bus", side_effect=[nullcontext(bus) for bus in buses]
         ):
             return lights.set_light(zone, level)
+
+    def test_socket_uses_the_extended_data_frame_receive_list(self):
+        identifier, mask = struct.unpack("=II", lights.DIMMER_FILTER)
+        self.assertEqual(identifier, 0x99FEDA9B)
+        self.assertEqual(mask, 0xDFFFFFFF)
+        self.assertEqual(mask & 0x20000000, 0)
 
     def test_valid_status_only(self):
         self.assertEqual(lights._decode(status(0x16, 84)), ("kitchen", 42))

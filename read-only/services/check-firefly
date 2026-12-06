@@ -7,56 +7,116 @@ die() { echo "$*" >&2; exit 1; }
 [[ $(id -u) != 0 ]] || die "Run as the Pi login user. Only the driver and link setup need sudo."
 [[ $# -le 1 && (${1:-} == "" || ${1:-} == --preflight) ]] || die "Usage: check-firefly [--preflight]"
 [[ $(tr -d '\0' </proc/device-tree/model) == "Raspberry Pi 4 Model B"* ]] || die "Expected the original Pi 4."
-[[ $(dtoverlay -l) == "No overlays loaded" ]] || die "Existing runtime overlays need review."
-[[ -z $(ls -A /sys/bus/spi/devices) ]] || die "SPI is already in use. Inspect the current configuration."
-for path in /sys/class/net/*/type; do
-    [[ $(cat "$path") != 280 ]] || die "An existing CAN interface needs inspection."
-done
-for unit in systemd-networkd can1-setup can-bridge; do
+for unit in systemd-networkd can1-setup can-bridge gogovan-coach-can; do
     if systemctl is-active --quiet "$unit"; then die "$unit is active. Review it before probing."; fi
 done
 types=$(nmcli -t -f TYPE connection show) || die "Could not verify network profiles."
 if grep -qx can <<<"$types"; then die "An existing CAN network profile needs review."; fi
-for pin in 13 16 17 18 19 20 21 22; do
-    pinctrl get "$pin" | grep -Eq '^[[:space:]]*[0-9]+:[[:space:]]+ip[[:space:]]' || die "GPIO $pin already configured. Review the adapter."
-done
 dash="$HOME/gogovan-private-dashboard"
 [[ -r "$dash/lights_screen.py" ]] || die "Dashboard zone definitions unavailable."
+command -v gpioget >/dev/null
 modinfo mcp251x >/dev/null
 for name in spi1-3cs mcp2515; do
     [[ -r "/boot/firmware/overlays/$name.dtbo" ]] || die "Missing $name overlay."
 done
 python3 -c 'import socket; socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW).close()'
+# dtoverlay lists names and parameters by opening its saved overlays. The
+# overlays created by sudo can be readable only by root.
+expected=("No overlays loaded"
+          "0: spi1-3cs cs0_spidev=off cs1_spidev=off cs2_spidev=off")
+expected+=("${expected[1]}"$'\n'"1: mcp2515 spi1-1=true oscillator=16000000 interrupt=22")
+stack() {
+    "$@" dtoverlay -l | awk '/^Overlays \(in load order\):$/ {next} {$1=$1; print}'
+}
+owned=0
+nic=""
+port=/sys/bus/spi/devices/spi1.1
+drop_owned() {
+    local listing
+    while ((owned > 0)); do
+        listing=$(stack sudo -n) || { echo "Could not read the runtime overlay stack with sudo." >&2; return 1; }
+        if [[ "$listing" != "${expected[owned]}" ]]; then
+            echo "Runtime overlays differ from this probe. Leaving them for review." >&2
+            return 1
+        fi
+        sudo -n dtoverlay -r || return 1
+        owned=$((owned - 1))
+    done
+    listing=$(stack sudo -n) && [[ "$listing" == "${expected[0]}" ]] || return 1
+    [[ -z $(ls -A /sys/bus/spi/devices) ]] || return 1
+    # spi1-3cs can leave its released chip-selects as outputs. Before this
+    # probe all three were inputs. Request them exclusively as inputs again,
+    # preserving their bias. The kernel refuses lines held by another owner.
+    gpioget --by-name --strict GPIO16 GPIO17 GPIO18 >/dev/null || return 1
+}
+if [[ ${1:-} == --preflight ]]; then
+    # No password prompt, and do not open private state blobs as a regular user.
+    [[ ! -e /sys/class/net/ggvlisten0 ]] || die "Previous probe interface present. Run without --preflight for authenticated verification."
+    overlays=(/sys/kernel/config/device-tree/overlays/[0-9]*)
+    [[ ! -e "${overlays[0]}" ]] || die "Existing runtime overlays need review."
+    current=$(stack) || die "Could not verify the runtime overlay stack."
+else
+    state_dir="$HOME/.local/state/gogovan"
+    mkdir -p -m 700 "$state_dir"
+    exec 9>"$state_dir/firefly-check.lock"
+    flock -n 9 || die "A Firefly check is already running."
+    current=$(stack sudo -p '[Firefly check] Pi password for %u: ') || die "Could not verify the runtime overlay stack."
+    if [[ "$current" == "${expected[2]}" ]]; then
+        # An earlier probe left this exact configuration. The interface must
+        # still be our uniquely named, down, listen-only port on spi1.1.
+        devices=(/sys/bus/spi/devices/spi1.*)
+        [[ ${#devices[@]} == 1 && ${devices[0]} == "$port" &&
+           -e "$port/net/ggvlisten0" &&
+           $(basename "$(readlink -f "$port/driver")") == mcp251x &&
+           $(cat /sys/class/net/ggvlisten0/type) == 280 &&
+           $(( $(cat /sys/class/net/ggvlisten0/flags) & 1 )) == 0 ]] ||
+            die "Existing overlays are not identifiable as the idle probe. Leaving them in place."
+        details=$(ip -details link show dev ggvlisten0)
+        grep -qw LISTEN-ONLY <<<"$details" && grep -Eq 'bitrate 250000( |$)' <<<"$details" ||
+            die "The existing interface mode differs from the probe. Leaving it in place."
+        echo "Removing the previous probe's verified, idle temporary overlays."
+        owned=2
+        drop_owned || die "Could not clean up the previous probe."
+        current=$(stack sudo -n)
+    fi
+fi
+[[ "$current" == "${expected[0]}" ]] || die "Existing runtime overlays need review."
+[[ -z $(ls -A /sys/bus/spi/devices) ]] || die "SPI is already in use. Inspect the current configuration."
+for path in /sys/class/net/*/type; do
+    [[ $(cat "$path") != 280 ]] || die "An existing CAN interface needs inspection."
+done
+for pin in 13 16 17 18 19 20 21 22; do
+    pinctrl get "$pin" | grep -Eq '^[[:space:]]*[0-9]+:[[:space:]]+ip[[:space:]]' || die "GPIO $pin already configured. Review the adapter."
+done
 echo "Preflight passed. Original Waveshare 2-CH CAN HAT+, stock CAN_0, 250 kbps."
 [[ ${1:-} != --preflight ]] || exit 0
 
-declare -a owned=()
-nic=""
 cleanup() {
-    result=$?
+    local result=$? cleanup_ok=1
     trap - EXIT INT TERM HUP
     set +e
     if [[ -n "$nic" && -e "/sys/class/net/$nic" ]]; then
-        sudo -n ip link set dev "$nic" down || result=1
+        [[ -e "$port/net/$nic" ]] && sudo -n ip link set dev "$nic" down || cleanup_ok=0
     fi
-    for ((i=${#owned[@]}-1; i>=0; i--)); do
-        top=$(dtoverlay -l | awk '/^[[:space:]]*[0-9]+:/ {top=$2} END{print top}')
-        if [[ "$top" != "${owned[i]}" ]]; then
-            echo "Overlay stack changed. Leaving it for review." >&2; result=1; break
-        fi
-        sudo -n dtoverlay -r || { result=1; break; }
-    done
+    if ((owned > 0 && cleanup_ok)); then
+        drop_owned || cleanup_ok=0
+    fi
+    if ((!cleanup_ok)); then
+        echo "Temporary setup needs review. Sampling exit: $result." >&2
+        if ((result == 0)); then result=1; fi
+    fi
     exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 echo "This check listens for lighting reports, then removes its temporary driver configuration."
-sudo -p '[Firefly check] Pi password for %u: ' dtoverlay spi1-3cs cs0_spidev=off cs1_spidev=off cs2_spidev=off
-owned+=(spi1-3cs)
+sudo -n dtoverlay spi1-3cs cs0_spidev=off cs1_spidev=off cs2_spidev=off
+owned=1
+[[ $(stack sudo -n) == "${expected[1]}" ]] || die "Unexpected SPI overlay state."
 sudo -n dtoverlay mcp2515 spi1-1 oscillator=16000000 interrupt=22
-owned+=(mcp2515)
-port=/sys/bus/spi/devices/spi1.1
+owned=2
+[[ $(stack sudo -n) == "${expected[2]}" ]] || die "Unexpected CAN overlay state."
 for ((i=0; i<30; i++)); do
     compgen -G "$port/net/*" >/dev/null && break
     sleep 0.2
@@ -75,13 +135,17 @@ ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || die "The driver did n
 sudo -n ip link set dev "$nic" up
 ip -details link show dev "$nic" | grep -qw LISTEN-ONLY || die "Listen-only mode unavailable."
 python3 - "$dash" "$nic" <<'PY'
-import socket, struct, sys
+import socket, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from lights_screen import DIMMER_STATUS, ZONES, _read_levels
+from lights_screen import DIMMER_FILTER, ZONES, _read_levels
+rx = Path("/sys/class/net") / sys.argv[2] / "statistics/rx_packets"
+before = int(rx.read_text())
 with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
-    bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, struct.pack("=II", DIMMER_STATUS, 0xffffffff))
+    bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, DIMMER_FILTER)
     bus.bind((sys.argv[2],))
     levels = _read_levels(bus, ZONES, seconds=12)
+print(f"Total CAN frames received during the check: {int(rx.read_text()) - before}.")
 print(f"Fresh Firefly light zones: {len(levels)} of {len(ZONES)}.")
 if levels:
     print("Reporting zones: " + ", ".join(ZONES[key] for key in ZONES if key in levels))
